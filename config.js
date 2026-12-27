@@ -13,7 +13,9 @@ window.SALA_CONFIG = {
   },
 
   photos: {
-    // Llista generada automàticament des de Google Photos (destacades).
+    // Marc de fotos de Google Photos: funció de Supabase que parla amb l'API Ambient.
+    // La clau del dispositiu arriba a l'enllaç (#k=...) i es queda al navegador.
+    ambientUrl: "https://fwpogtzmqawmgkqbpeot.supabase.co/functions/v1/sala",
     json: "photos.json",
     refreshMinutes: 30
   },
