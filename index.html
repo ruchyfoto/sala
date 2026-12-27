@@ -239,13 +239,19 @@
     <button class="btn ghost" id="clear">Esborra</button>
   </div>
 
-  <h2>Google Photos</h2>
+  <h2>Privadesa</h2>
   <div class="row">
     <div>
-      <div class="lbl">Carrusel automàtic de les destacades</div>
-      <div class="sub" id="gphotos-sub">Quan estigui connectat, les fotos que marquis com a destacades a Google Photos apareixeran aquí totes soles.</div>
+      <div class="lbl">Les fotos no surten de la tauleta</div>
+      <div class="sub">Es guarden dins del navegador d'aquesta tauleta. No pugen a cap servidor ni al repositori de l'aplicació.</div>
     </div>
-    <span class="pill" id="gphotos-pill">Pendent</span>
+    <span class="pill ok">Local</span>
+  </div>
+  <div class="row">
+    <div>
+      <div class="lbl">Per què no hi ha connexió automàtica amb Google Photos</div>
+      <div class="sub">Des del 2025 Google no permet que una aplicació llegeixi la fototeca d'un usuari: només pot demanar que les triïs tu. Per això les tries aquí i punt.</div>
+    </div>
   </div>
 
   <h2>Spotify</h2>
@@ -814,9 +820,8 @@
   function refreshSheet() {
     $("#photos-count").textContent = photoList.length;
     $("#photos-src").textContent = ({ google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple" })[photoSource] || "—";
-    const gp = $("#gphotos-pill");
-    if (photoSource === "google") { gp.textContent = "Actiu"; gp.className = "pill ok"; }
-    else { gp.textContent = "Pendent"; gp.className = "pill warn"; }
+    const gp = null;
+    void gp;
     const sb = $("#sp-connect");
     if (SP.refresh) { sb.textContent = "Desconnecta"; $("#spotify-sub").textContent = SP.deviceId ? "Aquesta tauleta ja surt a Spotify com a «" + (CFG.spotify.deviceName || "Sala") + "»." : "Connectat. Esperant el reproductor…"; }
     else { sb.textContent = "Connecta"; $("#spotify-sub").textContent = CFG.spotify.clientId ? "Connecta el compte i la tauleta apareixerà a Spotify com un altaveu més." : "Encara no activat en aquesta versió."; }
