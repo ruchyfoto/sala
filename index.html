@@ -113,10 +113,14 @@
     position:absolute; top:calc(var(--pad) - 10px); right:calc(var(--pad) - 10px);
     width:46px; height:46px; border-radius:50%; display:grid; place-items:center;
     background:rgba(0,0,0,.28); border:1px solid var(--line); color:#fff;
-    opacity:0; transition:opacity 500ms ease; cursor:pointer; pointer-events:none;
+  #gear{
+    position:absolute; top:calc(var(--pad) - 10px); right:calc(var(--pad) - 10px);
+    width:46px; height:46px; border-radius:50%; display:grid; place-items:center;
+    background:rgba(0,0,0,.28); border:1px solid var(--line); color:#fff;
+    opacity:.28; transition:opacity 500ms ease; cursor:pointer; z-index:6;
     -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
   }
-  body.showui #gear{ opacity:.85; pointer-events:auto; }
+  body.showui #gear{ opacity:.9; }
   #gear svg{ width:20px; height:20px; fill:currentColor; }
 
   /* ---------- settings ---------- */
@@ -442,7 +446,7 @@
     const label = { google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple", none: "—" }[photoSource] || "—";
     const s = $("#photos-src"); if (s) s.textContent = label;
     const c = $("#photos-count"); if (c) c.textContent = photoList.length;
-    el.empty.classList.toggle("on", photoSource === "demo" && store.get("hideEmpty", false) === false && false);
+    el.empty.classList.toggle("on", photoSource === "none");
   }
 
   /* ---- carrusel ---- */
@@ -473,7 +477,7 @@
       carTimer = setInterval(() => nextPhoto(false), Math.max(4, CFG.display.intervalSeconds) * 1000);
     }
   }
-  let front = 0;
+  let front = 0, demoFails = 0;
   function nextPhoto(first) {
     if (!photoList.length) return;
     if (orderPos >= order.length) { order = shuffle(photoList.map((_, i) => i)); orderPos = 0; }
@@ -498,7 +502,9 @@
       frontEl.classList.remove("on");
       front = 1 - front;
     };
-    back.onerror = () => { /* salta */ };
+    back.onerror = () => {
+      if (photoSource === "demo") { demoFails++; if (demoFails >= 3) el.empty.classList.add("on"); }
+    };
     back.src = item.src;
     if (back.complete && back.naturalWidth) back.onload();
   }
@@ -751,6 +757,22 @@
     if (e.key === "ArrowLeft") prevManual();
     if (e.key === "Escape") closeSheet();
   });
+
+  /* mantenir premut per obrir els ajustos */
+  (function () {
+    let t = 0, fired = false;
+    const zone = document.querySelector("#tapzone");
+    zone.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("#nowplaying") || e.target.closest("#gear")) return;
+      fired = false;
+      t = setTimeout(() => { fired = true; openSheet(); }, 1100);
+    });
+    zone.addEventListener("pointermove", () => { if (t) clearTimeout(t); });
+    zone.addEventListener("pointerup", () => { if (t) clearTimeout(t); });
+    zone.addEventListener("click", (e) => {
+      if (fired) { e.stopImmediatePropagation(); e.preventDefault(); }
+    }, true);
+  })();
 
   el.gear.addEventListener("click", openSheet);
   $("#sheet-close").addEventListener("click", closeSheet);
