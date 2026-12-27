@@ -5,7 +5,7 @@ window.SALA_CONFIG = {
 
   spotify: {
     // Client ID de l'app de Spotify (públic, no és cap secret).
-    clientId: "",
+    clientId: "1062e1c4f6d74f0b80cecc0524d641f1",
     deviceName: "Sala",
     // Quan es connecta, la tauleta passa a ser el dispositiu de reproducció.
     autoTransfer: true,
