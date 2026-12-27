@@ -1,0 +1,856 @@
+<!doctype html>
+<html lang="ca">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Sala</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌙</text></svg>">
+<style>
+  :root{
+    --pad: clamp(22px, 3.2vw, 56px);
+    --ink: #fff;
+    --muted: rgba(255,255,255,.62);
+    --glass: rgba(18,18,20,.42);
+    --line: rgba(255,255,255,.12);
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ margin:0; height:100%; background:#000; overflow:hidden; }
+  body{
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color:var(--ink);
+    user-select:none;
+    cursor:none;
+  }
+  body.showui{ cursor:default; }
+
+  /* ---------- photos ---------- */
+  #stage{ position:fixed; inset:0; background:#000; }
+  .ph{
+    position:absolute; inset:0; width:100%; height:100%;
+    object-fit:cover; object-position:center;
+    opacity:0; transition:opacity 1600ms ease-in-out;
+    will-change:opacity, transform;
+    backface-visibility:hidden;
+  }
+  .ph.on{ opacity:1; }
+  .ph.kb{ animation: kb 22s linear forwards; }
+  @keyframes kb{
+    from{ transform: scale(1.015) translate3d(0,0,0); }
+    to{ transform: scale(var(--zoom,1.10)) translate3d(var(--dx,0px), var(--dy,0px), 0); }
+  }
+  #empty{
+    position:absolute; inset:0; display:none; place-items:center; text-align:center;
+    background:
+      radial-gradient(120% 90% at 20% 10%, #16233a 0%, #0a0d14 45%, #05070a 100%);
+  }
+  #empty.on{ display:grid; }
+  #empty .inner{ max-width:min(560px, 78vw); }
+  #empty h1{ font-weight:300; font-size:clamp(24px,3.4vw,40px); margin:0 0 14px; letter-spacing:-.01em; }
+  #empty p{ color:var(--muted); font-size:clamp(14px,1.5vw,17px); line-height:1.55; margin:0 0 26px; }
+  #empty button{ font:inherit; }
+
+  /* ---------- scrim + type ---------- */
+  #scrim{
+    position:absolute; inset:0; pointer-events:none;
+    background:
+      linear-gradient(to top, rgba(0,0,0,.78) 0%, rgba(0,0,0,.30) 26%, rgba(0,0,0,0) 52%),
+      linear-gradient(to bottom, rgba(0,0,0,.42) 0%, rgba(0,0,0,0) 26%);
+    transition:opacity 900ms ease;
+  }
+  #clock{
+    position:absolute; left:var(--pad); bottom:calc(var(--pad) - 6px);
+    transition:opacity 700ms ease, transform 700ms ease;
+  }
+  #time{
+    font-size:clamp(58px, 9.4vw, 148px); font-weight:200; line-height:.86;
+    letter-spacing:-.035em; font-variant-numeric:tabular-nums;
+    text-shadow:0 2px 40px rgba(0,0,0,.35);
+  }
+  #date{
+    margin-top:12px; font-size:clamp(11px, 1.25vw, 15px); letter-spacing:.24em;
+    text-transform:uppercase; color:var(--muted); font-weight:500;
+  }
+  body.nochrome #clock{ opacity:0; transform:translateY(14px); }
+  body.nochrome #nowplaying{ opacity:0; transform:translateY(14px); }
+
+  /* ---------- now playing ---------- */
+  #nowplaying{
+    position:absolute; right:var(--pad); bottom:calc(var(--pad) - 6px);
+    display:flex; align-items:center; gap:16px;
+    padding:14px 20px 14px 14px; border-radius:20px;
+    background:var(--glass); border:1px solid var(--line);
+    -webkit-backdrop-filter: blur(28px) saturate(140%); backdrop-filter: blur(28px) saturate(140%);
+    box-shadow:0 18px 50px rgba(0,0,0,.35);
+    max-width:min(520px, 46vw);
+    opacity:0; transform:translateY(16px); pointer-events:none;
+    transition:opacity 650ms ease, transform 650ms ease;
+  }
+  #nowplaying.on{ opacity:1; transform:translateY(0); pointer-events:auto; }
+  #np-cover{
+    width:66px; height:66px; border-radius:12px; object-fit:cover; background:#222;
+    box-shadow:0 6px 18px rgba(0,0,0,.4); flex:0 0 auto;
+  }
+  #np-body{ min-width:0; }
+  #np-title{ font-size:clamp(14px,1.45vw,18px); font-weight:600; letter-spacing:-.01em;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:34vw; }
+  #np-artist{ font-size:clamp(11px,1.15vw,14px); color:var(--muted); margin-top:3px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:34vw; }
+  #np-bar{ height:2px; background:rgba(255,255,255,.18); border-radius:2px; margin-top:10px; overflow:hidden; }
+  #np-bar i{ display:block; height:100%; width:0; background:rgba(255,255,255,.85); border-radius:2px;
+    transition:width 900ms linear; }
+  #np-controls{ display:flex; align-items:center; gap:6px; margin-left:6px; }
+  .npbtn{ background:none; border:0; color:#fff; opacity:.82; padding:8px; border-radius:50%;
+    display:grid; place-items:center; cursor:pointer; }
+  .npbtn:hover{ opacity:1; background:rgba(255,255,255,.08); }
+  .npbtn svg{ width:18px; height:18px; fill:currentColor; }
+
+  /* ---------- chrome / buttons ---------- */
+  #gear{
+    position:absolute; top:calc(var(--pad) - 10px); right:calc(var(--pad) - 10px);
+    width:46px; height:46px; border-radius:50%; display:grid; place-items:center;
+    background:rgba(0,0,0,.28); border:1px solid var(--line); color:#fff;
+    opacity:0; transition:opacity 500ms ease; cursor:pointer; pointer-events:none;
+    -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
+  }
+  body.showui #gear{ opacity:.85; pointer-events:auto; }
+  #gear svg{ width:20px; height:20px; fill:currentColor; }
+
+  /* ---------- settings ---------- */
+  #sheet{
+    position:fixed; inset:0; z-index:40; display:none;
+    background:rgba(4,5,7,.62); -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px);
+    padding:max(18px, 4vh) 18px; overflow:auto;
+  }
+  #sheet.on{ display:block; }
+  .card{
+    max-width:660px; margin:0 auto; background:#101216; border:1px solid rgba(255,255,255,.10);
+    border-radius:22px; padding:26px 26px 22px; box-shadow:0 30px 90px rgba(0,0,0,.6);
+  }
+  .card h2{ font-size:15px; letter-spacing:.2em; text-transform:uppercase; color:var(--muted);
+    font-weight:600; margin:26px 0 12px; }
+  .card h2:first-of-type{ margin-top:8px; }
+  .card .top{ display:flex; align-items:center; justify-content:space-between; gap:16px; }
+  .card .top h1{ font-size:22px; font-weight:600; margin:0; letter-spacing:-.01em; }
+  .x{ background:none; border:1px solid var(--line); color:#fff; width:36px; height:36px;
+    border-radius:50%; font-size:18px; line-height:1; cursor:pointer; }
+  .row{ display:flex; align-items:center; justify-content:space-between; gap:14px;
+    padding:12px 0; border-bottom:1px solid rgba(255,255,255,.06); }
+  .row:last-child{ border-bottom:0; }
+  .row .lbl{ font-size:14px; }
+  .row .sub{ font-size:12px; color:var(--muted); margin-top:3px; line-height:1.45; }
+  .pill{ font-size:11px; letter-spacing:.1em; text-transform:uppercase; padding:5px 10px;
+    border-radius:999px; border:1px solid var(--line); color:var(--muted); white-space:nowrap; }
+  .pill.ok{ color:#8ef0b8; border-color:rgba(142,240,184,.35); background:rgba(142,240,184,.08); }
+  .pill.warn{ color:#ffcf8b; border-color:rgba(255,207,139,.32); background:rgba(255,207,139,.07); }
+  .btn{
+    font:inherit; font-size:14px; padding:11px 18px; border-radius:12px; cursor:pointer;
+    background:#fff; color:#0a0a0a; border:0; font-weight:600; white-space:nowrap;
+  }
+  .btn.ghost{ background:transparent; color:#fff; border:1px solid var(--line); font-weight:500; }
+  .btn:disabled{ opacity:.4; cursor:default; }
+  .note{ font-size:12px; color:var(--muted); line-height:1.6; margin-top:12px; }
+  .foot{ margin-top:22px; padding-top:16px; border-top:1px solid rgba(255,255,255,.06);
+    font-size:11px; color:rgba(255,255,255,.38); display:flex; justify-content:space-between; gap:12px; }
+  .sw{ position:relative; width:46px; height:27px; border-radius:999px; background:rgba(255,255,255,.16);
+    border:0; cursor:pointer; flex:0 0 auto; }
+  .sw::after{ content:""; position:absolute; top:3px; left:3px; width:21px; height:21px; border-radius:50%;
+    background:#fff; transition:transform 200ms ease; }
+  .sw[aria-checked="true"]{ background:#4ade80; }
+  .sw[aria-checked="true"]::after{ transform:translateX(19px); }
+  #toast{
+    position:fixed; left:50%; bottom:34px; transform:translateX(-50%) translateY(20px);
+    background:rgba(20,20,24,.92); border:1px solid var(--line); color:#fff;
+    padding:12px 18px; border-radius:14px; font-size:13px; opacity:0; pointer-events:none;
+    transition:opacity 400ms ease, transform 400ms ease; z-index:60; max-width:80vw; text-align:center;
+  }
+  #toast.on{ opacity:1; transform:translateX(-50%) translateY(0); }
+  #tapzone{ position:absolute; inset:0; z-index:5; }
+  @media (max-width: 760px){
+    #nowplaying{ left:var(--pad); right:var(--pad); bottom:calc(var(--pad) + 96px); max-width:none; }
+    #time{ font-size:clamp(48px, 16vw, 92px); }
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <div id="photos"></div>
+  <div id="empty"><div class="inner">
+    <h1>Aquí aniran les teves fotos</h1>
+    <p>Encara no n'hi ha cap. Toca la roda dentada i tria les fotos que vulguis veure en aquesta pantalla.</p>
+    <button class="btn" id="empty-pick">Tria fotos</button>
+  </div></div>
+  <div id="scrim"></div>
+
+  <div id="clock">
+    <div id="time">--:--</div>
+    <div id="date"></div>
+  </div>
+
+  <div id="nowplaying">
+    <img id="np-cover" alt="">
+    <div id="np-body">
+      <div id="np-title"></div>
+      <div id="np-artist"></div>
+      <div id="np-bar"><i></i></div>
+    </div>
+    <div id="np-controls">
+      <button class="npbtn" id="np-prev" title="Anterior"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg></button>
+      <button class="npbtn" id="np-play" title="Reprodueix / Pausa"><svg viewBox="0 0 24 24"><path id="np-play-path" d="M8 5v14l11-7z"/></svg></button>
+      <button class="npbtn" id="np-next" title="Següent"><svg viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg></button>
+    </div>
+  </div>
+
+  <div id="tapzone"></div>
+
+  <button id="gear" title="Ajustos"><svg viewBox="0 0 24 24"><path d="M19.14 12.94a7.07 7.07 0 000-1.88l2.03-1.58a.5.5 0 00.12-.64l-1.92-3.32a.5.5 0 00-.6-.22l-2.39.96a7.03 7.03 0 00-1.63-.94l-.36-2.54a.5.5 0 00-.5-.42h-3.84a.5.5 0 00-.5.42l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 00-.6.22L2.65 8.84a.5.5 0 00.12.64l2.03 1.58a7.07 7.07 0 000 1.88L2.77 14.5a.5.5 0 00-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.04.24.25.42.5.42h3.84c.25 0 .46-.18.5-.42l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 00-.12-.64l-2.03-1.58zM12 15.6A3.6 3.6 0 1112 8.4a3.6 3.6 0 010 7.2z"/></svg></button>
+</div>
+
+<div id="sheet"><div class="card">
+  <div class="top">
+    <h1>Sala</h1>
+    <button class="x" id="sheet-close" aria-label="Tanca">×</button>
+  </div>
+
+  <h2>Fotos</h2>
+  <div class="row">
+    <div>
+      <div class="lbl">Origen</div>
+      <div class="sub" id="photos-src">—</div>
+    </div>
+    <span class="pill" id="photos-count">0</span>
+  </div>
+  <div class="row">
+    <div>
+      <div class="lbl">Fotos en aquesta pantalla</div>
+      <div class="sub">Tria-les de la galeria o de Google Photos. Es guarden al navegador de la tauleta i no surten d'aquí.</div>
+    </div>
+    <button class="btn ghost" id="pick">Tria fotos</button>
+  </div>
+  <div class="row">
+    <div>
+      <div class="lbl">Esborra les fotos locals</div>
+      <div class="sub">Les que has triat tu, no les de Google Photos automàtiques.</div>
+    </div>
+    <button class="btn ghost" id="clear">Esborra</button>
+  </div>
+
+  <h2>Google Photos</h2>
+  <div class="row">
+    <div>
+      <div class="lbl">Carrusel automàtic de les destacades</div>
+      <div class="sub" id="gphotos-sub">Quan estigui connectat, les fotos que marquis com a destacades a Google Photos apareixeran aquí totes soles.</div>
+    </div>
+    <span class="pill" id="gphotos-pill">Pendent</span>
+  </div>
+
+  <h2>Spotify</h2>
+  <div class="row">
+    <div>
+      <div class="lbl">Reproductor en aquesta pantalla</div>
+      <div class="sub" id="spotify-sub">Connecta el compte i la tauleta apareixerà a Spotify com un altaveu més.</div>
+    </div>
+    <button class="btn" id="sp-connect">Connecta</button>
+  </div>
+  <div class="row">
+    <div>
+      <div class="lbl">Obre el reproductor web</div>
+      <div class="sub">Alternativa sense connectar res: obre Spotify en una pestanya i deixa-la en segon pla.</div>
+    </div>
+    <button class="btn ghost" id="sp-web">Obre</button>
+  </div>
+
+  <h2>Pantalla</h2>
+  <div class="row">
+    <div><div class="lbl">Rellotge i data</div></div>
+    <button class="sw" id="sw-clock" role="switch" aria-checked="true"></button>
+  </div>
+  <div class="row">
+    <div>
+      <div class="lbl">Atenuar de nit</div>
+      <div class="sub">Entre les 23:30 i les 07:30 la pantalla baixa de brillantor.</div>
+    </div>
+    <button class="sw" id="sw-night" role="switch" aria-checked="true"></button>
+  </div>
+  <div class="row">
+    <div><div class="lbl">Canvi de foto</div><div class="sub" id="ivl-sub">Cada 14 segons</div></div>
+    <button class="btn ghost" id="ivl">Canvia</button>
+  </div>
+
+  <div class="note">
+    Perquè no s'apagui mai: a la tauleta, <strong>Ajustos → Pantalla → Mantén la pantalla encesa</strong> (o «Stay awake») mentre està carregant, i deixa aquesta pàgina oberta a pantalla completa.
+  </div>
+
+  <div class="foot">
+    <span id="ver">Sala</span>
+    <span>Fet per a la tauleta de l'habitació</span>
+  </div>
+</div></div>
+
+<div id="toast"></div>
+<input type="file" id="fileinput" accept="image/*" multiple hidden>
+
+<script src="config.js"></script>
+<script>
+/* ============================================================
+   Sala — pantalla de l'habitació
+   ============================================================ */
+(function () {
+  "use strict";
+
+  const CFG = Object.assign({
+    version: "1.0.0",
+    spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
+      scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" },
+    photos: { json: "photos.json", refreshMinutes: 30 },
+    display: { intervalSeconds: 14, showClock: true, nightDim: true }
+  }, window.SALA_CONFIG || {});
+  CFG.spotify = Object.assign({ clientId: "", deviceName: "Sala", autoTransfer: true,
+    scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" }, CFG.spotify || {});
+  CFG.photos = Object.assign({ json: "photos.json", refreshMinutes: 30 }, CFG.photos || {});
+  CFG.display = Object.assign({ intervalSeconds: 14, showClock: true, nightDim: true }, CFG.display || {});
+
+  const $ = (s) => document.querySelector(s);
+  const el = {
+    photos: $("#photos"), empty: $("#empty"), time: $("#time"), date: $("#date"),
+    np: $("#nowplaying"), npCover: $("#np-cover"), npTitle: $("#np-title"), npArtist: $("#np-artist"),
+    npBar: $("#np-bar i"), npPlayPath: $("#np-play-path"),
+    gear: $("#gear"), sheet: $("#sheet"), toast: $("#toast"), file: $("#fileinput"),
+    scrim: $("#scrim")
+  };
+
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem("sala." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem("sala." + k, JSON.stringify(v)); } catch (e) {} },
+    del(k) { try { localStorage.removeItem("sala." + k); } catch (e) {} }
+  };
+
+  let toastTimer = 0;
+  function toast(msg, ms) {
+    el.toast.textContent = msg;
+    el.toast.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.toast.classList.remove("on"), ms || 3600);
+  }
+
+  /* ------------------------------------------------------------
+     Rellotge
+     ------------------------------------------------------------ */
+  const fmtTime = new Intl.DateTimeFormat("ca-ES", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const fmtDate = new Intl.DateTimeFormat("ca-ES", { weekday: "long", day: "numeric", month: "long" });
+  function tickClock() {
+    const now = new Date();
+    el.time.textContent = fmtTime.format(now);
+    el.date.textContent = fmtDate.format(now);
+    applyNightDim(now);
+  }
+  function applyNightDim(now) {
+    const on = CFG.display.nightDim && store.get("nightDim", true);
+    let dim = 0;
+    if (on) {
+      const h = now.getHours() + now.getMinutes() / 60;
+      if (h >= 23.5 || h < 7.5) dim = 0.55;
+    }
+    el.scrim.style.opacity = String(1 - dim * 0.55);
+    document.documentElement.style.filter = dim ? "brightness(" + (1 - dim) + ")" : "";
+  }
+  setInterval(tickClock, 1000);
+
+  /* ------------------------------------------------------------
+     Fotos locals (IndexedDB)
+     ------------------------------------------------------------ */
+  const DB_NAME = "sala", DB_STORE = "photos";
+  function idb() {
+    return new Promise((resolve, reject) => {
+      const r = indexedDB.open(DB_NAME, 1);
+      r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE, { keyPath: "id" }); };
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  }
+  async function idbAll() {
+    try {
+      const db = await idb();
+      return await new Promise((res, rej) => {
+        const tx = db.transaction(DB_STORE, "readonly").objectStore(DB_STORE).getAll();
+        tx.onsuccess = () => res(tx.result || []);
+        tx.onerror = () => rej(tx.error);
+      });
+    } catch (e) { return []; }
+  }
+  async function idbPut(item) {
+    const db = await idb();
+    return new Promise((res, rej) => {
+      const tx = db.transaction(DB_STORE, "readwrite");
+      tx.objectStore(DB_STORE).put(item);
+      tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+    });
+  }
+  async function idbClear() {
+    const db = await idb();
+    return new Promise((res, rej) => {
+      const tx = db.transaction(DB_STORE, "readwrite");
+      tx.objectStore(DB_STORE).clear();
+      tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+    });
+  }
+
+  const DEMO = [
+    "https://picsum.photos/id/1015/1920/1200",
+    "https://picsum.photos/id/1018/1920/1200",
+    "https://picsum.photos/id/1039/1920/1200",
+    "https://picsum.photos/id/1043/1920/1200",
+    "https://picsum.photos/id/1069/1920/1200",
+    "https://picsum.photos/id/110/1920/1200"
+  ];
+
+  let photoList = [];      // [{src, id}]
+  let photoSource = "none";
+
+  async function loadPhotos() {
+    let list = [], src = "none";
+    // 1) Google Photos (generat pel repo)
+    try {
+      const r = await fetch(CFG.photos.json + "?t=" + Date.now(), { cache: "no-store" });
+      if (r.ok) {
+        const j = await r.json();
+        const arr = (j.photos || []).filter(p => p && p.file);
+        if (arr.length) { list = arr.map(p => ({ src: "photos/" + p.file, id: p.id || p.file })); src = "google"; }
+      }
+    } catch (e) {}
+    // 2) fotos triades a mà
+    if (!list.length) {
+      const local = await idbAll();
+      if (local.length) {
+        list = local.map(p => ({ src: URL.createObjectURL(p.blob), id: p.id }));
+        src = "local";
+      }
+    }
+    // 3) exemple
+    if (!list.length) { list = DEMO.map((u, i) => ({ src: u, id: "demo" + i })); src = "demo"; }
+    photoList = list;
+    photoSource = src;
+    renderPhotoInfo();
+    restartCarousel();
+  }
+
+  function renderPhotoInfo() {
+    const label = { google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple", none: "—" }[photoSource] || "—";
+    const s = $("#photos-src"); if (s) s.textContent = label;
+    const c = $("#photos-count"); if (c) c.textContent = photoList.length;
+    el.empty.classList.toggle("on", photoSource === "demo" && store.get("hideEmpty", false) === false && false);
+  }
+
+  /* ---- carrusel ---- */
+  let carTimer = 0, curIdx = -1, order = [], orderPos = 0;
+  const layers = [];
+  function makeLayer() {
+    const img = document.createElement("img");
+    img.className = "ph";
+    img.decoding = "async";
+    img.alt = "";
+    el.photos.appendChild(img);
+    return img;
+  }
+  function shuffle(a) {
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  }
+  function restartCarousel() {
+    clearInterval(carTimer);
+    el.photos.innerHTML = "";
+    layers.length = 0;
+    layers.push(makeLayer(), makeLayer());
+    order = shuffle(photoList.map((_, i) => i));
+    orderPos = 0;
+    curIdx = -1;
+    if (photoList.length) {
+      nextPhoto(true);
+      carTimer = setInterval(() => nextPhoto(false), Math.max(4, CFG.display.intervalSeconds) * 1000);
+    }
+  }
+  let front = 0;
+  function nextPhoto(first) {
+    if (!photoList.length) return;
+    if (orderPos >= order.length) { order = shuffle(photoList.map((_, i) => i)); orderPos = 0; }
+    const idx = order[orderPos++];
+    if (photoList.length > 1 && idx === curIdx) { return nextPhoto(first); }
+    curIdx = idx;
+    const item = photoList[idx];
+    const back = layers[1 - front];
+    const frontEl = layers[front];
+    back.onload = () => {
+      // Ken Burns aleatori
+      const zoom = 1.06 + Math.random() * 0.07;
+      const dx = (Math.random() * 2 - 1) * 22;
+      const dy = (Math.random() * 2 - 1) * 16;
+      back.style.setProperty("--zoom", zoom.toFixed(3));
+      back.style.setProperty("--dx", dx.toFixed(1) + "px");
+      back.style.setProperty("--dy", dy.toFixed(1) + "px");
+      back.classList.remove("kb");
+      void back.offsetWidth;
+      back.classList.add("kb");
+      back.classList.add("on");
+      frontEl.classList.remove("on");
+      front = 1 - front;
+    };
+    back.onerror = () => { /* salta */ };
+    back.src = item.src;
+    if (back.complete && back.naturalWidth) back.onload();
+  }
+
+  /* ------------------------------------------------------------
+     Pujar fotos des de la tauleta
+     ------------------------------------------------------------ */
+  el.file.addEventListener("change", async () => {
+    const files = Array.from(el.file.files || []).filter(f => f.type.startsWith("image/"));
+    if (!files.length) return;
+    toast("Afegint " + files.length + " foto" + (files.length > 1 ? "s" : "") + "…", 8000);
+    let ok = 0;
+    for (const f of files) {
+      try {
+        const blob = await downscale(f);
+        await idbPut({ id: "p" + Date.now() + Math.random().toString(36).slice(2, 7), blob, name: f.name, ts: Date.now() });
+        ok++;
+      } catch (e) { console.warn("foto", e); }
+    }
+    el.file.value = "";
+    toast(ok ? ok + " foto" + (ok > 1 ? "s" : "") + " afegida" + (ok > 1 ? "s" : "") : "No s'ha pogut afegir cap foto");
+    await loadPhotos();
+  });
+
+  async function downscale(file) {
+    const maxSide = 1920;
+    let bmp;
+    try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+    catch (e) { bmp = await createImageBitmap(file); }
+    const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale);
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    c.getContext("2d").drawImage(bmp, 0, 0, w, h);
+    const blob = await new Promise(res => c.toBlob(res, "image/jpeg", 0.86));
+    return blob || file;
+  }
+
+  /* ------------------------------------------------------------
+     Spotify (PKCE, sense secret)
+     ------------------------------------------------------------ */
+  const SP = {
+    token: null, refresh: null, exp: 0, player: null, deviceId: null,
+    premium: null, state: null, timer: 0, sdkState: "idle"
+  };
+  const redirectUri = () => location.origin + location.pathname.replace(/[^/]*$/, "");
+
+  function b64url(buf) {
+    return btoa(String.fromCharCode.apply(null, new Uint8Array(buf)))
+      .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  async function pkce() {
+    const v = b64url(crypto.getRandomValues(new Uint8Array(48)));
+    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v));
+    return { verifier: v, challenge: b64url(d) };
+  }
+
+  async function spConnect() {
+    if (!CFG.spotify.clientId) {
+      toast("Spotify encara no està activat en aquesta versió.", 5000);
+      return;
+    }
+    const { verifier, challenge } = await pkce();
+    const st = b64url(crypto.getRandomValues(new Uint8Array(12)));
+    store.set("sp_pkce", { verifier, state: st, at: Date.now() });
+    const u = new URL("https://accounts.spotify.com/authorize");
+    u.searchParams.set("client_id", CFG.spotify.clientId);
+    u.searchParams.set("response_type", "code");
+    u.searchParams.set("redirect_uri", redirectUri());
+    u.searchParams.set("code_challenge_method", "S256");
+    u.searchParams.set("code_challenge", challenge);
+    u.searchParams.set("scope", CFG.spotify.scopes);
+    u.searchParams.set("state", st);
+    location.href = u.toString();
+  }
+
+  async function spHandleRedirect() {
+    const p = new URLSearchParams(location.search);
+    const code = p.get("code"), st = p.get("state"), err = p.get("error");
+    if (err) { history.replaceState({}, "", redirectUri()); toast("Spotify: " + err, 5000); return; }
+    if (!code) return;
+    const saved = store.get("sp_pkce", null);
+    history.replaceState({}, "", redirectUri());
+    if (!saved || saved.state !== st) { toast("Spotify: la connexió no ha quadrat, torna-ho a provar.", 5000); return; }
+    const body = new URLSearchParams({
+      client_id: CFG.spotify.clientId, grant_type: "authorization_code",
+      code, redirect_uri: redirectUri(), code_verifier: saved.verifier
+    });
+    const r = await fetch("https://accounts.spotify.com/api/token", {
+      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body
+    });
+    if (!r.ok) { toast("Spotify: no s'ha pogut connectar (" + r.status + ")", 5000); return; }
+    const j = await r.json();
+    saveTokens(j);
+    store.del("sp_pkce");
+    toast("Spotify connectat");
+    spStart();
+  }
+
+  function saveTokens(j) {
+    SP.token = j.access_token;
+    if (j.refresh_token) SP.refresh = j.refresh_token;
+    SP.exp = Date.now() + (j.expires_in ? j.expires_in * 1000 : 3600000);
+    store.set("sp_tokens", { access: SP.token, refresh: SP.refresh, exp: SP.exp });
+  }
+  function loadTokens() {
+    const t = store.get("sp_tokens", null);
+    if (t && t.refresh) { SP.token = t.access; SP.refresh = t.refresh; SP.exp = t.exp || 0; }
+  }
+  async function spAccess() {
+    if (SP.token && Date.now() < SP.exp - 60000) return SP.token;
+    if (!SP.refresh || !CFG.spotify.clientId) return null;
+    const body = new URLSearchParams({ client_id: CFG.spotify.clientId, grant_type: "refresh_token", refresh_token: SP.refresh });
+    try {
+      const r = await fetch("https://accounts.spotify.com/api/token", {
+        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body
+      });
+      if (!r.ok) return null;
+      saveTokens(await r.json());
+      return SP.token;
+    } catch (e) { return null; }
+  }
+  async function spApi(path, opts) {
+    const t = await spAccess();
+    if (!t) return null;
+    const r = await fetch("https://api.spotify.com/v1" + path, Object.assign({
+      headers: { Authorization: "Bearer " + t }
+    }, opts || {}));
+    if (r.status === 204) return null;
+    if (!r.ok) return null;
+    const txt = await r.text();
+    return txt ? JSON.parse(txt) : null;
+  }
+
+  function spInitPlayer() {
+    if (!CFG.spotify.clientId || !SP.refresh || SP.player) return;
+    if (!window.Spotify) {
+      const s = document.createElement("script");
+      s.src = "https://sdk.scdn.co/spotify-player.js";
+      s.onerror = () => { SP.sdkState = "error"; };
+      document.head.appendChild(s);
+    }
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      const p = new window.Spotify.Player({
+        name: CFG.spotify.deviceName || "Sala",
+        getOAuthToken: async (cb) => { const t = await spAccess(); if (t) cb(t); },
+        volume: 0.8
+      });
+      p.addListener("ready", ({ device_id }) => {
+        SP.deviceId = device_id; SP.sdkState = "ready";
+        if (CFG.spotify.autoTransfer) {
+          spApi("/me/player", {
+            method: "PUT", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ device_ids: [device_id], play: false })
+          });
+        }
+      });
+      p.addListener("not_ready", () => { SP.sdkState = "not_ready"; });
+      p.addListener("player_state_changed", (s) => { SP.state = s; renderNowPlaying(); });
+      p.addListener("initialization_error", (e) => { SP.sdkState = "error:" + (e && e.message); });
+      p.addListener("authentication_error", () => { SP.sdkState = "auth"; });
+      p.addListener("account_error", () => { SP.sdkState = "account"; });
+      p.addListener("playback_error", () => { SP.sdkState = "playback"; });
+      p.connect();
+      SP.player = p;
+    };
+  }
+
+  async function spPoll() {
+    if (!SP.refresh) return;
+    const j = await spApi("/me/player");
+    if (j) { SP.state = j; SP.deviceId = (j.device && j.device.id) || SP.deviceId; }
+    renderNowPlaying();
+  }
+
+  let lastNP = { title: "", artist: "", cover: "", playing: false, progress: 0, duration: 0, at: 0 };
+  function renderNowPlaying() {
+    const s = SP.state;
+    const item = s && s.item;
+    if (!item) { el.np.classList.remove("on"); return; }
+    const title = item.name || "";
+    const artist = (item.artists || []).map(a => a.name).join(", ");
+    const imgs = (item.album && item.album.images) || [];
+    const cover = imgs.length ? imgs[Math.min(1, imgs.length - 1)].url : "";
+    const playing = s.is_playing !== undefined ? !!s.is_playing : !!(s.paused === false);
+    const progress = s.progress_ms || 0;
+    const duration = item.duration_ms || 0;
+    el.npTitle.textContent = title;
+    el.npArtist.textContent = artist;
+    if (cover && el.npCover.src !== cover) el.npCover.src = cover;
+    el.npBar.style.width = duration ? (100 * progress / duration).toFixed(2) + "%" : "0%";
+    el.npPlayPath.setAttribute("d", playing ? "M6 5h4v14H6zm8 0h4v14h-4z" : "M8 5v14l11-7z");
+    lastNP = { title, artist, cover, playing, progress, duration, at: Date.now() };
+    el.np.classList.add("on");
+  }
+
+  async function spToggle() {
+    const playing = lastNP.playing;
+    const body = SP.deviceId ? JSON.stringify({ device_id: SP.deviceId }) : undefined;
+    await spApi("/me/player/" + (playing ? "pause" : "play"), {
+      method: "PUT", headers: body ? { "Content-Type": "application/json" } : {}, body
+    });
+    setTimeout(spPoll, 500);
+  }
+  async function spSkip(dir) {
+    await spApi("/me/player/" + (dir > 0 ? "next" : "previous"), { method: "POST" });
+    setTimeout(spPoll, 700);
+  }
+
+  function spStart() {
+    spInitPlayer();
+    clearInterval(SP.timer);
+    spPoll();
+    SP.timer = setInterval(() => {
+      // progress local entre polls
+      if (lastNP.playing && lastNP.duration) {
+        lastNP.progress = Math.min(lastNP.duration, lastNP.progress + 1000);
+        el.npBar.style.width = (100 * lastNP.progress / lastNP.duration).toFixed(2) + "%";
+      }
+    }, 1000);
+    setInterval(spPoll, 6000);
+  }
+
+  /* ------------------------------------------------------------
+     Interfície
+     ------------------------------------------------------------ */
+  let uiTimer = 0;
+  function wakeUI() {
+    document.body.classList.add("showui");
+    clearTimeout(uiTimer);
+    uiTimer = setTimeout(() => { if (!el.sheet.classList.contains("on")) document.body.classList.remove("showui"); }, 5000);
+  }
+  document.addEventListener("mousemove", wakeUI);
+  document.addEventListener("touchstart", wakeUI, { passive: true });
+
+  $("#tapzone").addEventListener("click", (e) => {
+    const w = window.innerWidth, x = e.clientX;
+    if (x < w * 0.28) { prevManual(); }
+    else if (x > w * 0.72) { nextManual(); }
+    else { wakeUI(); }
+  });
+  function nextManual() { clearInterval(carTimer); nextPhoto(false); carTimer = setInterval(() => nextPhoto(false), Math.max(4, CFG.display.intervalSeconds) * 1000); }
+  function prevManual() {
+    if (photoList.length < 2) return;
+    orderPos = Math.max(0, orderPos - 2);
+    nextManual();
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight") nextManual();
+    if (e.key === "ArrowLeft") prevManual();
+    if (e.key === "Escape") closeSheet();
+  });
+
+  el.gear.addEventListener("click", openSheet);
+  $("#sheet-close").addEventListener("click", closeSheet);
+  el.sheet.addEventListener("click", (e) => { if (e.target === el.sheet) closeSheet(); });
+  function openSheet() { el.sheet.classList.add("on"); refreshSheet(); }
+  function closeSheet() { el.sheet.classList.remove("on"); wakeUI(); }
+
+  $("#pick").addEventListener("click", () => el.file.click());
+  $("#empty-pick").addEventListener("click", () => el.file.click());
+  $("#clear").addEventListener("click", async () => {
+    if (!confirm("Esborrar les fotos que has triat?")) return;
+    await idbClear(); toast("Fotos locals esborrades"); await loadPhotos();
+  });
+  $("#sp-connect").addEventListener("click", () => {
+    if (SP.refresh) { store.del("sp_tokens"); SP.token = SP.refresh = null; SP.state = null; el.np.classList.remove("on"); refreshSheet(); toast("Spotify desconnectat"); }
+    else spConnect();
+  });
+  $("#sp-web").addEventListener("click", () => window.open("https://open.spotify.com/", "_blank", "noopener"));
+  $("#np-play").addEventListener("click", spToggle);
+  $("#np-next").addEventListener("click", () => spSkip(1));
+  $("#np-prev").addEventListener("click", () => spSkip(-1));
+
+  $("#sw-clock").addEventListener("click", (e) => {
+    const on = e.currentTarget.getAttribute("aria-checked") !== "true";
+    e.currentTarget.setAttribute("aria-checked", String(on));
+    document.body.classList.toggle("nochrome", !on);
+    store.set("showClock", on);
+  });
+  $("#sw-night").addEventListener("click", (e) => {
+    const on = e.currentTarget.getAttribute("aria-checked") !== "true";
+    e.currentTarget.setAttribute("aria-checked", String(on));
+    store.set("nightDim", on); tickClock();
+  });
+  const IVLS = [8, 14, 20, 30, 60];
+  $("#ivl").addEventListener("click", () => {
+    const cur = CFG.display.intervalSeconds;
+    const i = (IVLS.indexOf(cur) + 1) % IVLS.length;
+    CFG.display.intervalSeconds = IVLS[i];
+    $("#ivl-sub").textContent = "Cada " + IVLS[i] + " segons";
+    restartCarousel();
+  });
+
+  function refreshSheet() {
+    $("#photos-count").textContent = photoList.length;
+    $("#photos-src").textContent = ({ google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple" })[photoSource] || "—";
+    const gp = $("#gphotos-pill");
+    if (photoSource === "google") { gp.textContent = "Actiu"; gp.className = "pill ok"; }
+    else { gp.textContent = "Pendent"; gp.className = "pill warn"; }
+    const sb = $("#sp-connect");
+    if (SP.refresh) { sb.textContent = "Desconnecta"; $("#spotify-sub").textContent = SP.deviceId ? "Aquesta tauleta ja surt a Spotify com a «" + (CFG.spotify.deviceName || "Sala") + "»." : "Connectat. Esperant el reproductor…"; }
+    else { sb.textContent = "Connecta"; $("#spotify-sub").textContent = CFG.spotify.clientId ? "Connecta el compte i la tauleta apareixerà a Spotify com un altaveu més." : "Encara no activat en aquesta versió."; }
+    $("#ivl-sub").textContent = "Cada " + CFG.display.intervalSeconds + " segons";
+    $("#sw-clock").setAttribute("aria-checked", String(store.get("showClock", true)));
+    $("#sw-night").setAttribute("aria-checked", String(store.get("nightDim", true)));
+    $("#ver").textContent = "Sala v" + CFG.version;
+  }
+
+  /* ------------------------------------------------------------
+     Pantalla encesa + pantalla completa
+     ------------------------------------------------------------ */
+  let wakeLock = null;
+  async function keepAwake() {
+    try {
+      if ("wakeLock" in navigator) {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      }
+    } catch (e) {}
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") { keepAwake(); if (SP.refresh) spPoll(); }
+  });
+  function goFullscreen() {
+    const d = document.documentElement;
+    if (!document.fullscreenElement && d.requestFullscreen) d.requestFullscreen().catch(() => {});
+  }
+
+  /* ------------------------------------------------------------
+     Engegada
+     ------------------------------------------------------------ */
+  async function boot() {
+    document.body.classList.toggle("nochrome", !store.get("showClock", true));
+    tickClock();
+    loadTokens();
+    await spHandleRedirect();
+    await loadPhotos();
+    if (SP.refresh) spStart();
+    keepAwake();
+    document.addEventListener("click", function once() { goFullscreen(); document.removeEventListener("click", once); }, { once: true });
+    // refresca la llista de Google Photos de tant en tant
+    setInterval(loadPhotos, Math.max(5, CFG.photos.refreshMinutes) * 60000);
+    // primer consell
+    if (!store.get("seen", false)) {
+      store.set("seen", true);
+      setTimeout(() => toast("Toca la roda dentada per triar les fotos", 6000), 1400);
+    }
+    wakeUI();
+  }
+  boot();
+})();
+</script>
+</body>
+</html>
