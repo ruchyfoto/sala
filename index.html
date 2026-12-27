@@ -326,7 +326,7 @@
   }, window.SALA_CONFIG || {});
   CFG.spotify = Object.assign({ clientId: "", deviceName: "Sala", autoTransfer: true,
     scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" }, CFG.spotify || {});
-  CFG.photos = Object.assign({ json: "photos.json", refreshMinutes: 30 }, CFG.photos || {});
+  CFG.photos = Object.assign({ json: "photos.json", refreshMinutes: 30, ambientUrl: "" }, CFG.photos || {});
   CFG.display = Object.assign({ intervalSeconds: 14, showClock: true, nightDim: true }, CFG.display || {});
 
   const $ = (s) => document.querySelector(s);
@@ -343,6 +343,22 @@
     set(k, v) { try { localStorage.setItem("sala." + k, JSON.stringify(v)); } catch (e) {} },
     del(k) { try { localStorage.removeItem("sala." + k); } catch (e) {} }
   };
+
+  /* Clau del dispositiu per parlar amb la funció de Supabase.
+     Es rep una vegada a l'enllaç (#k=...) i es queda guardada al navegador. */
+  function salaKey() {
+    let k = store.get("salaKey", "");
+    const h = location.hash.replace(/^#/, "");
+    if (h) {
+      const m = new URLSearchParams(h).get("k");
+      if (m) {
+        k = m;
+        store.set("salaKey", m);
+        history.replaceState({}, "", location.pathname + location.search);
+      }
+    }
+    return k;
+  }
 
   let toastTimer = 0;
   function toast(msg, ms) {
@@ -428,15 +444,36 @@
 
   async function loadPhotos() {
     let list = [], src = "none";
-    // 1) Google Photos (generat pel repo)
-    try {
-      const r = await fetch(CFG.photos.json + "?t=" + Date.now(), { cache: "no-store" });
-      if (r.ok) {
-        const j = await r.json();
-        const arr = (j.photos || []).filter(p => p && p.file);
-        if (arr.length) { list = arr.map(p => ({ src: "photos/" + p.file, id: p.id || p.file })); src = "google"; }
+    // 0) Google Photos: marc de fotos (Ambient API) a través de la funció de Supabase
+    if (CFG.photos.ambientUrl) {
+      const k = salaKey();
+      if (k) {
+        try {
+          const r = await fetch(CFG.photos.ambientUrl + "?k=" + encodeURIComponent(k), { cache: "no-store" });
+          if (r.ok) {
+            const j = await r.json();
+            const items = j.mediaItems || j.media_items || [];
+            const arr = items.map(function (it) {
+              const mf = it.mediaFile || it.media_file || it.file || it;
+              const b = mf.baseUrl || mf.base_url || it.baseUrl;
+              return b ? { src: b + "=w1920", id: it.id } : null;
+            }).filter(Boolean);
+            if (arr.length) { list = arr; src = "ambient"; }
+          }
+        } catch (e) {}
       }
-    } catch (e) {}
+    }
+    // 1) Llista de fotos del repo (si mai n'hi ha)
+    if (!list.length) {
+      try {
+        const r = await fetch(CFG.photos.json + "?t=" + Date.now(), { cache: "no-store" });
+        if (r.ok) {
+          const j = await r.json();
+          const arr = (j.photos || []).filter(p => p && p.file);
+          if (arr.length) { list = arr.map(p => ({ src: "photos/" + p.file, id: p.id || p.file })); src = "google"; }
+        }
+      } catch (e) {}
+    }
     // 2) fotos triades a mà
     if (!list.length) {
       const local = await idbAll();
@@ -454,7 +491,7 @@
   }
 
   function renderPhotoInfo() {
-    const label = { google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple", none: "—" }[photoSource] || "—";
+    const label = { ambient: "Google Photos", google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple", none: "—" }[photoSource] || "—";
     const s = $("#photos-src"); if (s) s.textContent = label;
     const c = $("#photos-count"); if (c) c.textContent = photoList.length;
     el.empty.classList.toggle("on", photoSource === "none");
@@ -823,7 +860,7 @@
 
   function refreshSheet() {
     $("#photos-count").textContent = photoList.length;
-    $("#photos-src").textContent = ({ google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple" })[photoSource] || "—";
+    $("#photos-src").textContent = ({ ambient: "Google Photos", google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple" })[photoSource] || "—";
     const gp = null;
     void gp;
     const sb = $("#sp-connect");
