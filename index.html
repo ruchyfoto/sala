@@ -645,7 +645,8 @@
   }
 
   function spInitPlayer() {
-    if (!CFG.spotify.clientId || !SP.refresh || SP.player) return;
+    if (!CFG.spotify.clientId || !SP.refresh || SP.player || SP.sdkInit) return;
+    SP.sdkInit = true;
     if (!window.Spotify) {
       const s = document.createElement("script");
       s.src = "https://sdk.scdn.co/spotify-player.js";
