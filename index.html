@@ -29,18 +29,27 @@
 
   /* ---------- photos ---------- */
   #stage{ position:fixed; inset:0; background:#000; }
-  .ph{
+  .slide{
+    position:absolute; inset:0; opacity:0;
+    transition:opacity 1500ms ease-in-out;
+  }
+  .slide.on{ opacity:1; }
+  .slide .bg{
     position:absolute; inset:0; width:100%; height:100%;
     object-fit:cover; object-position:center;
-    opacity:0; transition:opacity 1600ms ease-in-out;
-    will-change:opacity, transform;
-    backface-visibility:hidden;
+    filter: blur(46px) saturate(115%) brightness(.40);
+    transform: scale(1.12);
+    will-change: transform;
+    animation: drift 40s ease-in-out infinite alternate;
   }
-  .ph.on{ opacity:1; }
-  .ph.kb{ animation: kb 22s linear forwards; }
-  @keyframes kb{
-    from{ transform: scale(1.015) translate3d(0,0,0); }
-    to{ transform: scale(var(--zoom,1.10)) translate3d(var(--dx,0px), var(--dy,0px), 0); }
+  @keyframes drift{
+    from{ transform: scale(1.12) translate3d(-1.2%, -0.8%, 0); }
+    to{ transform: scale(1.18) translate3d(1.2%, 0.8%, 0); }
+  }
+  .slide .fg{
+    position:absolute; inset:0; width:100%; height:100%;
+    object-fit: contain; object-position:center;
+    padding: 2.4vmin;
   }
   #empty{
     position:absolute; inset:0; display:none; place-items:center; text-align:center;
@@ -453,14 +462,17 @@
 
   /* ---- carrusel ---- */
   let carTimer = 0, curIdx = -1, order = [], orderPos = 0;
-  const layers = [];
-  function makeLayer() {
-    const img = document.createElement("img");
-    img.className = "ph";
-    img.decoding = "async";
-    img.alt = "";
-    el.photos.appendChild(img);
-    return img;
+  const slides = [];
+  function makeSlide() {
+    const d = document.createElement("div");
+    d.className = "slide";
+    const bg = document.createElement("img");
+    bg.className = "bg"; bg.alt = ""; bg.decoding = "async";
+    const fg = document.createElement("img");
+    fg.className = "fg"; fg.alt = ""; fg.decoding = "async";
+    d.appendChild(bg); d.appendChild(fg);
+    el.photos.appendChild(d);
+    return { d, bg, fg };
   }
   function shuffle(a) {
     for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
@@ -469,8 +481,8 @@
   function restartCarousel() {
     clearInterval(carTimer);
     el.photos.innerHTML = "";
-    layers.length = 0;
-    layers.push(makeLayer(), makeLayer());
+    slides.length = 0;
+    slides.push(makeSlide(), makeSlide());
     order = shuffle(photoList.map((_, i) => i));
     orderPos = 0;
     curIdx = -1;
@@ -487,28 +499,19 @@
     if (photoList.length > 1 && idx === curIdx) { return nextPhoto(first); }
     curIdx = idx;
     const item = photoList[idx];
-    const back = layers[1 - front];
-    const frontEl = layers[front];
-    back.onload = () => {
-      // Ken Burns aleatori
-      const zoom = 1.06 + Math.random() * 0.07;
-      const dx = (Math.random() * 2 - 1) * 22;
-      const dy = (Math.random() * 2 - 1) * 16;
-      back.style.setProperty("--zoom", zoom.toFixed(3));
-      back.style.setProperty("--dx", dx.toFixed(1) + "px");
-      back.style.setProperty("--dy", dy.toFixed(1) + "px");
-      back.classList.remove("kb");
-      void back.offsetWidth;
-      back.classList.add("kb");
-      back.classList.add("on");
-      frontEl.classList.remove("on");
+    const back = slides[1 - front];
+    const frontS = slides[front];
+    back.fg.onload = () => {
+      back.d.classList.add("on");
+      frontS.d.classList.remove("on");
       front = 1 - front;
     };
-    back.onerror = () => {
+    back.fg.onerror = () => {
       if (photoSource === "demo") { demoFails++; if (demoFails >= 3) el.empty.classList.add("on"); }
     };
-    back.src = item.src;
-    if (back.complete && back.naturalWidth) back.onload();
+    back.bg.src = item.src;
+    back.fg.src = item.src;
+    if (back.fg.complete && back.fg.naturalWidth) back.fg.onload();
   }
 
   /* ------------------------------------------------------------
