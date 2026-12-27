@@ -3,8 +3,6 @@ name: Publica Sala
 on:
   push:
     branches: [main]
-  schedule:
-    - cron: "*/30 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -24,12 +22,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Construeix el lloc i baixa les fotos destacades
+      - name: Prepara el lloc
         run: node scripts/build.mjs
-        env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
