@@ -142,6 +142,36 @@
   body.showui #gear{ opacity:.9; }
   #gear svg{ width:20px; height:20px; fill:currentColor; }
 
+  /* ---------- selector de música ---------- */
+  #picker{
+    position:fixed; inset:0; z-index:45; display:none; align-items:center; justify-content:center;
+    padding:clamp(10px,3vw,40px); background:rgba(4,5,7,.62);
+    -webkit-backdrop-filter:blur(14px); backdrop-filter:blur(14px);
+  }
+  #picker.on{ display:flex; }
+  #pkcard{
+    width:min(720px,100%); max-height:min(82vh,780px); display:flex; flex-direction:column;
+    background:#101216; border:1px solid rgba(255,255,255,.10); border-radius:24px; overflow:hidden;
+    box-shadow:0 30px 90px rgba(0,0,0,.6);
+  }
+  #pkhead{ display:flex; align-items:center; justify-content:space-between; gap:16px; padding:20px 20px 6px; }
+  #pktitle{ font-size:21px; font-weight:600; letter-spacing:-.01em; }
+  #pk-search{
+    margin:6px 18px 12px; padding:14px 16px; font-size:17px; color:#fff; font-family:inherit;
+    background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.12); border-radius:16px; outline:none;
+  }
+  #pk-search::placeholder{ color:rgba(255,255,255,.45); }
+  #pk-list{ overflow-y:auto; padding:0 10px 8px; -webkit-overflow-scrolling:touch; }
+  .pkrow{ display:flex; align-items:center; gap:14px; width:100%; padding:9px 12px; border:0; border-radius:16px;
+    background:none; color:#fff; text-align:left; cursor:pointer; font-family:inherit; }
+  .pkrow:hover{ background:rgba(255,255,255,.07); }
+  .pkrow img{ width:52px; height:52px; border-radius:12px; object-fit:cover; background:#222; flex:0 0 auto; }
+  .pkrow .pktxt{ min-width:0; flex:1 1 auto; }
+  .pkname{ font-size:16px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pksub{ font-size:13px; color:var(--muted); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pkmsg{ padding:6px 22px 20px; color:var(--muted); font-size:15px; line-height:1.5; }
+  .pkmsg .btn{ margin-top:12px; }
+
   /* ---------- settings ---------- */
   #sheet{
     position:fixed; inset:0; z-index:40; display:none;
@@ -206,7 +236,8 @@
   #nowplaying.mini #np-bar,
   #nowplaying.mini #np-vol,
   #nowplaying.mini #np-prev,
-  #nowplaying.mini #np-next{ display:none; }
+  #nowplaying.mini #np-next,
+  #nowplaying.mini #np-browse{ display:none; }
   #nowplaying.mini #np-controls{ gap:0; margin-left:2px; }
   #nowplaying.mini .npbtn{ padding:6px; }
   #nowplaying.mini .npbtn svg{ width:22px; height:22px; }
@@ -257,6 +288,7 @@
       <button class="npbtn" id="np-prev" title="Anterior"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg></button>
       <button class="npbtn" id="np-play" title="Reprodueix / Pausa"><svg viewBox="0 0 24 24"><path id="np-play-path" d="M8 5v14l11-7z"/></svg></button>
       <button class="npbtn" id="np-next" title="Següent"><svg viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg></button>
+      <button class="npbtn" id="np-browse" title="Canvia la música"><svg viewBox="0 0 24 24"><path d="M4 6h11v2H4zm0 5h11v2H4zm0 5h7v2H4zm12-9.5a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg></button>
     </div>
   </div>
 
@@ -264,6 +296,16 @@
 
   <button id="gear" title="Ajustos"><svg viewBox="0 0 24 24"><path d="M19.14 12.94a7.07 7.07 0 000-1.88l2.03-1.58a.5.5 0 00.12-.64l-1.92-3.32a.5.5 0 00-.6-.22l-2.39.96a7.03 7.03 0 00-1.63-.94l-.36-2.54a.5.5 0 00-.5-.42h-3.84a.5.5 0 00-.5.42l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 00-.6.22L2.65 8.84a.5.5 0 00.12.64l2.03 1.58a7.07 7.07 0 000 1.88L2.77 14.5a.5.5 0 00-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.04.24.25.42.5.42h3.84c.25 0 .46-.18.5-.42l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 00-.12-.64l-2.03-1.58zM12 15.6A3.6 3.6 0 1112 8.4a3.6 3.6 0 010 7.2z"/></svg></button>
 </div>
+
+<div id="picker"><div id="pkcard">
+  <div id="pkhead">
+    <div id="pktitle">Canvia la música</div>
+    <button class="x" id="picker-close" aria-label="Tanca">×</button>
+  </div>
+  <input id="pk-search" type="search" placeholder="Cerca una playlist" autocomplete="off" spellcheck="false">
+  <div id="pk-list"></div>
+  <div id="pk-msg" class="pkmsg"></div>
+</div></div>
 
 <div id="sheet"><div class="card">
   <div class="top">
@@ -371,14 +413,14 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.4.2",
+    version: "1.5.0",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
-      scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" },
+      scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30 },
     display: { intervalSeconds: 14, showClock: true, nightDim: true }
   }, window.SALA_CONFIG || {});
   CFG.spotify = Object.assign({ clientId: "", deviceName: "Sala", autoTransfer: true,
-    scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" }, CFG.spotify || {});
+    scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" }, CFG.spotify || {});
   CFG.photos = Object.assign({ json: "photos.json", refreshMinutes: 30, ambientUrl: "" }, CFG.photos || {});
   CFG.display = Object.assign({ intervalSeconds: 14, showClock: true, nightDim: true }, CFG.display || {});
 
@@ -389,6 +431,7 @@
     npBar: $("#np-bar i"), npPlayPath: $("#np-play-path"),
     npVol: $("#np-vol"), npVolRange: $("#np-vol-range"),
     gear: $("#gear"), sheet: $("#sheet"), toast: $("#toast"), file: $("#fileinput"),
+    picker: $("#picker"), pkList: $("#pk-list"), pkMsg: $("#pk-msg"), pkSearch: $("#pk-search"),
     scrim: $("#scrim")
   };
 
@@ -418,7 +461,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.4.2";
+  const BUILD = "1.5.0";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -764,8 +807,7 @@
       return SP.token;
     } catch (e) { return null; }
   }
-  async function spApi(path, opts) {
-    const feedback = !!(opts && opts.feedback);
+  async function spCall(path, opts) {
     // atenció: les capçaleres s'han de fusionar, no substituir, o es perd l'Authorization
     const call = (tok) => {
       const init = Object.assign({}, opts || {});
@@ -774,7 +816,7 @@
       return fetch("https://api.spotify.com/v1" + path, init);
     };
     let t = await spAccess();
-    if (!t) { if (feedback) toast("Spotify: sessió perduda. Roda dentada → Connecta", 6000); return null; }
+    if (!t) return { status: 0, ok: false, data: null, noAuth: true };
     let r = await call(t);
     if (r.status === 401) {
       // token caducat abans d'hora: en demanem un de nou i tornem-ho a provar un cop
@@ -782,24 +824,129 @@
       t = await spAccess();
       if (t) r = await call(t);
     }
-    if (r.status === 204) return null;
-    if (r.status === 401) {
-      store.set("sp_tokens", { access: "", refresh: SP.refresh, exp: 0 });
-      if (feedback) toast("Spotify: sessió caducada. Torna a connectar (roda dentada)", 7000);
-      return null;
+    let data = null;
+    if (r.status !== 204) {
+      try { const txt = await r.text(); data = txt ? JSON.parse(txt) : null; } catch (e) {}
     }
-    if (!r.ok) {
-      // 403 no vol dir que la sessió hagi caigut: pot ser una restricció del dispositiu o del compte
-      if (feedback) {
-        let msg = "Spotify: error " + r.status;
-        try { const e = await r.json(); if (e && e.error && e.error.message) msg = "Spotify: " + e.error.message; } catch (_) {}
-        toast(msg, 6000);
-      }
-      return null;
-    }
-    const txt = await r.text();
-    return txt ? JSON.parse(txt) : null;
+    if (r.status === 401) store.set("sp_tokens", { access: "", refresh: SP.refresh, exp: 0 });
+    return { status: r.status, ok: r.ok, data };
   }
+  function spErrMsg(res) {
+    const e = res && res.data && res.data.error;
+    if (e && e.message) return e.message;
+    if (e && typeof e === "string") return e;
+    if (res && res.noAuth) return "sessió perduda";
+    return "error " + (res ? res.status : "?");
+  }
+  async function spApi(path, opts) {
+    const feedback = !!(opts && opts.feedback);
+    const res = await spCall(path, opts);
+    if (res.ok) return res.data;
+    if (feedback) {
+      if (res.noAuth || res.status === 401) toast("Spotify: sessió caducada. Torna a connectar (roda dentada)", 7000);
+      else toast("Spotify: " + spErrMsg(res), 6000);
+    }
+    return null;
+  }
+
+  /* ---------- canviar la música ---------- */
+  const PK = { q: "", timer: 0, seq: 0, busy: false };
+
+  function pkMsg(text, withAuth) {
+    el.pkMsg.textContent = "";
+    if (text) {
+      const p = document.createElement("div");
+      p.textContent = text;
+      el.pkMsg.appendChild(p);
+    }
+    if (withAuth) {
+      const b = document.createElement("button");
+      b.className = "btn";
+      b.textContent = "Torna a connectar Spotify";
+      b.addEventListener("click", () => spConnect({ showDialog: true }));
+      el.pkMsg.appendChild(b);
+    }
+  }
+
+  function pkRow(p) {
+    const b = document.createElement("button");
+    b.className = "pkrow";
+    const img = document.createElement("img");
+    img.alt = ""; img.loading = "lazy";
+    const imgs = (p.images || []);
+    if (imgs.length) img.src = imgs[imgs.length - 1].url;
+    const txt = document.createElement("div");
+    txt.className = "pktxt";
+    const nm = document.createElement("div");
+    nm.className = "pkname";
+    nm.textContent = p.name || "Playlist";
+    const sub = document.createElement("div");
+    sub.className = "pksub";
+    const owner = (p.owner && (p.owner.display_name || p.owner.id)) || "";
+    const n = (p.tracks && p.tracks.total) || 0;
+    sub.textContent = owner + (n ? " · " + n + " cançons" : "");
+    txt.appendChild(nm); txt.appendChild(sub);
+    b.appendChild(img); b.appendChild(txt);
+    b.addEventListener("click", () => pkPlay(p));
+    return b;
+  }
+
+  function pkRender(items) {
+    el.pkList.textContent = "";
+    if (!items.length) { pkMsg(PK.q ? "No he trobat cap playlist amb aquest nom." : "Aquí no hi ha playlists.", false); return; }
+    pkMsg("", false);
+    const frag = document.createDocumentFragment();
+    items.forEach((p) => { if (p && p.uri) frag.appendChild(pkRow(p)); });
+    el.pkList.appendChild(frag);
+  }
+
+  async function pkLoad(q) {
+    PK.q = q;
+    const seq = ++PK.seq;
+    el.pkList.textContent = "";
+    pkMsg(q ? "Cercant…" : "Carregant…", false);
+    const path = q
+      ? "/search?type=playlist&limit=24&q=" + encodeURIComponent(q)
+      : "/me/playlists?limit=50";
+    const res = await spCall(path);
+    if (seq !== PK.seq) return;                    // ja hi ha una cerca més nova
+    if (!res.ok) {
+      if (res.status === 403) {
+        pkMsg("Per veure i triar les teves playlists, Spotify necessita que tornis a autoritzar l'aplicació amb aquest permís nou.", true);
+      } else if (res.noAuth || res.status === 401) {
+        pkMsg("Sessió de Spotify caducada.", true);
+      } else {
+        pkMsg("Spotify no ha respost (" + spErrMsg(res) + "). Torna-ho a provar.", false);
+      }
+      return;
+    }
+    const items = q
+      ? (((res.data && res.data.playlists && res.data.playlists.items) || []).filter(Boolean))
+      : (((res.data && res.data.items) || []).filter(Boolean));
+    pkRender(items);
+  }
+
+  async function pkPlay(p) {
+    const dev = activeDevice();
+    const body = { context_uri: p.uri };
+    if (dev && dev.id) body.device_id = dev.id;
+    else if (SP.deviceId) body.device_id = SP.deviceId;
+    const res = await spCall("/me/player/play", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+    });
+    if (!res.ok) { toast("Spotify: " + spErrMsg(res), 6000); return; }
+    pkClose();
+    toast("Sonant: " + (p.name || "playlist"), 3500);
+    setTimeout(spPoll, 900);
+  }
+
+  function pkOpen() {
+    el.picker.classList.add("on");
+    el.pkSearch.value = "";
+    pkLoad("");
+    setTimeout(() => { try { el.pkSearch.focus(); } catch (e) {} }, 120);
+  }
+  function pkClose() { el.picker.classList.remove("on"); wakeUI(); }
 
   function spInitPlayer() {
     if (!CFG.spotify.clientId || !SP.refresh || SP.player || SP.sdkInit) return;
@@ -873,33 +1020,22 @@
 
   async function spToggle() {
     const playing = lastNP.playing;
-    const dev = (SP.state && SP.state.device && SP.state.device.id) || SP.deviceId || null;
-    const body = dev ? JSON.stringify({ device_id: dev }) : undefined;
-    const before = lastNP.playing;
-    const ok = await spApi("/me/player/" + (playing ? "pause" : "play"), {
-      method: "PUT", headers: body ? { "Content-Type": "application/json" } : {}, body, feedback: true
+    const dev = activeDevice();
+    const id = (dev && dev.id) || SP.deviceId || null;
+    const body = id ? JSON.stringify({ device_id: id }) : undefined;
+    const res = await spCall("/me/player/" + (playing ? "pause" : "play"), {
+      method: "PUT", headers: body ? { "Content-Type": "application/json" } : {}, body
     });
+    if (!res.ok) { toast("Spotify: " + spErrMsg(res), 6000); return; }
     setTimeout(spPoll, 400);
-    if (ok !== null || !dev) return;
-    // si no hi ha dispositiu actiu, ho diem en comptes de no fer res
-    setTimeout(() => { if (lastNP.playing === before) toast("Spotify no respon. Obre l'app de Spotify a la tauleta.", 6000); }, 1600);
   }
   async function spSkip(dir) {
-    const dev = (SP.state && SP.state.device && SP.state.device.id) || SP.deviceId || null;
-    const q = dev ? "?device_id=" + encodeURIComponent(dev) : "";
-    const before = lastNP.title;
-    const ok = await spApi("/me/player/" + (dir > 0 ? "next" : "previous") + q, { method: "POST", feedback: true });
+    const dev = activeDevice();
+    const id = (dev && dev.id) || SP.deviceId || null;
+    const q = id ? "?device_id=" + encodeURIComponent(id) : "";
+    const res = await spCall("/me/player/" + (dir > 0 ? "next" : "previous") + q, { method: "POST" });
+    if (!res.ok) { toast("Spotify: " + spErrMsg(res), 6000); return; }
     setTimeout(spPoll, 600);
-    if (ok !== null) return;
-    setTimeout(() => { if (lastNP.title === before) toast("Spotify no ha canviat de cançó. Obre l'app de Spotify a la tauleta.", 6000); }, 1800);
-  }
-
-  /* ---------- gran / petit ---------- */
-  let miniTimer = 0;
-  function setMini(on) { el.np.classList.toggle("mini", !!on); }
-  function scheduleMini() {
-    clearTimeout(miniTimer);
-    miniTimer = setTimeout(() => { if (el.np.classList.contains("on")) setMini(true); }, 7000);
   }
 
   /* ---------- volum ---------- */
@@ -932,7 +1068,8 @@
       try { await SP.player.setVolume(v / 100); } catch (e) {}
     }
     const q = "?volume_percent=" + Math.round(v) + (id ? "&device_id=" + encodeURIComponent(id) : "");
-    await spApi("/me/player/volume" + q, { method: "PUT", feedback: true });
+    const res = await spCall("/me/player/volume" + q, { method: "PUT" });
+    if (!res.ok) toast("Spotify: " + spErrMsg(res), 5000);
   }
 
   function spStart() {
@@ -1036,6 +1173,14 @@
   });
   el.npVolRange.addEventListener("pointerdown", () => { volHold = Date.now() + 4000; });
   el.npVolRange.addEventListener("pointerup", () => { volHold = Date.now() + 1800; });
+  $("#np-browse").addEventListener("click", pkOpen);
+  $("#picker-close").addEventListener("click", pkClose);
+  el.picker.addEventListener("click", (e) => { if (e.target === el.picker) pkClose(); });
+  el.pkSearch.addEventListener("input", () => {
+    clearTimeout(PK.timer);
+    const q = el.pkSearch.value.trim();
+    PK.timer = setTimeout(() => pkLoad(q), 350);
+  });
   $("#np-play").addEventListener("click", spToggle);
   $("#np-next").addEventListener("click", () => spSkip(1));
   $("#np-prev").addEventListener("click", () => spSkip(-1));
