@@ -446,7 +446,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.6.1",
+    version: "1.6.2",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -504,7 +504,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.6.1";
+  const BUILD = "1.6.2";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -910,7 +910,7 @@
         refresh: j.refresh_token || SP.refresh || "",
         exp: Date.now() + (j.expires_in ? j.expires_in * 1000 : 3600000)
       };
-      const nm = await spAccountName(tok.access);
+      const nm = (await spAccountName(tok.access)) || ("Compte " + (PROF.list.length + 1));
       profAdd(nm, tok);
       store.set("sp_tokens", { access: tok.access, refresh: tok.refresh, exp: tok.exp });
       store.del("sp_pkce");
@@ -993,6 +993,8 @@
     }
   }
 
+  /* Nom real del compte segons Spotify. Buit si no ens el pot dir (token
+     caducat, sense xarxa): qui en fa ús decideix el nom de recanvi. */
   async function spAccountName(access) {
     try {
       const r = await fetch("https://api.spotify.com/v1/me", { headers: { Authorization: "Bearer " + access } });
@@ -1002,7 +1004,7 @@
         if (n) return String(n).slice(0, 24);
       }
     } catch (e) {}
-    return "Compte " + (PROF.list.length + 1);
+    return "";
   }
 
   function loadTokens() {
