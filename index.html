@@ -413,7 +413,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.5.1",
+    version: "1.5.2",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -423,6 +423,16 @@
     scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" }, CFG.spotify || {});
   CFG.photos = Object.assign({ json: "photos.json", refreshMinutes: 30, ambientUrl: "" }, CFG.photos || {});
   CFG.display = Object.assign({ intervalSeconds: 14, showClock: true, nightDim: true }, CFG.display || {});
+
+  /* El selector de playlists necessita dos permisos més. Si la config no els
+     porta (per exemple una config.js antiga a la memòria cau), els afegim aquí
+     perquè la pantalla de Spotify els demani igualment. */
+  (function () {
+    const need = ["playlist-read-private", "playlist-read-collaborative"];
+    const have = String(CFG.spotify.scopes || "").split(/\s+/).filter(Boolean);
+    need.forEach((sc) => { if (have.indexOf(sc) < 0) have.push(sc); });
+    CFG.spotify.scopes = have.join(" ");
+  })();
 
   const $ = (s) => document.querySelector(s);
   const el = {
@@ -461,7 +471,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.5.1";
+  const BUILD = "1.5.2";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });

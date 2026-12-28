@@ -9,7 +9,7 @@ window.SALA_CONFIG = {
     deviceName: "Sala",
     // Quan es connecta, la tauleta passa a ser el dispositiu de reproducció.
     autoTransfer: true,
-    scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing"
+    scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative"
   },
 
   photos: {
