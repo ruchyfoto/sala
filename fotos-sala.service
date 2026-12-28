@@ -1,0 +1,11 @@
+[Unit]
+Description=Fotos de la sala
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/fotos-sala.py
+User=ruchy
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
