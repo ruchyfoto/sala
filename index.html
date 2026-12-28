@@ -180,10 +180,15 @@
   #tapzone{ position:absolute; inset:0; z-index:5; }
   @media (max-width: 760px){
     #nowplaying{ left:var(--pad); right:var(--pad); bottom:calc(var(--pad) + 96px); max-width:none;
-      gap:16px; padding:16px 18px 16px 16px; }
-    #np-cover{ width:76px; height:76px; border-radius:13px; }
-    #np-title{ font-size:17px; max-width:none; }
+      gap:14px; padding:16px 18px 16px 16px; }
+    #np-cover{ width:72px; height:72px; border-radius:13px; }
+    #np-body{ flex:1 1 auto; }
+    #np-title{ font-size:17px; max-width:none; white-space:normal;
+      display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
     #np-artist{ font-size:13px; max-width:none; }
+    #np-controls{ gap:2px; margin-left:0; }
+    .npbtn{ padding:6px; }
+    .npbtn svg{ width:20px; height:20px; }
     #time{ font-size:clamp(48px, 16vw, 92px); }
   }
 </style>
