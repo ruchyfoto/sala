@@ -192,6 +192,25 @@
   }
   #toast.on{ opacity:1; transform:translateX(-50%) translateY(0); }
   #tapzone{ position:absolute; inset:0; z-index:5; }
+  /* ---------- estat petit (per defecte) ---------- */
+  #nowplaying.mini{
+    gap:14px; padding:10px 16px 10px 10px; border-radius:20px;
+    max-width:min(420px, 72vw); opacity:.8;
+    transition:opacity 650ms ease, transform 650ms ease, padding 260ms ease, gap 260ms ease, border-radius 260ms ease;
+  }
+  #nowplaying.mini #np-cover{ width:56px; height:56px; border-radius:13px; }
+  #nowplaying.mini #np-title{ font-size:16px; line-height:1.2; white-space:nowrap; overflow:hidden;
+    text-overflow:ellipsis; max-width:min(240px, 42vw); display:block; -webkit-line-clamp:unset; }
+  #nowplaying.mini #np-artist,
+  #nowplaying.mini #np-bar,
+  #nowplaying.mini #np-vol,
+  #nowplaying.mini #np-prev,
+  #nowplaying.mini #np-next{ display:none; }
+  #nowplaying.mini #np-controls{ gap:0; margin-left:2px; }
+  #nowplaying.mini .npbtn{ padding:6px; }
+  #nowplaying.mini .npbtn svg{ width:22px; height:22px; }
+  #nowplaying.mini #np-cover{ transition:width 260ms ease, height 260ms ease; }
+
   @media (max-width: 900px){
     #nowplaying{ left:var(--pad); right:var(--pad); bottom:calc(var(--pad) + 104px); max-width:none;
       gap:20px; padding:24px 24px 24px 22px; }
@@ -351,7 +370,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.3.2",
+    version: "1.4.0",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -398,7 +417,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.3.2";
+  const BUILD = "1.4.0";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -821,7 +840,7 @@
   function renderNowPlaying() {
     const s = SP.state;
     const item = s && s.item;
-    if (!item) { el.np.classList.remove("on"); return; }
+    if (!item) { el.np.classList.remove("on"); clearTimeout(miniTimer); return; }
     const title = item.name || "";
     const artist = (item.artists || []).map(a => a.name).join(", ");
     const imgs = (item.album && item.album.images) || [];
@@ -836,7 +855,9 @@
     el.npPlayPath.setAttribute("d", playing ? "M6 5h4v14H6zm8 0h4v14h-4z" : "M8 5v14l11-7z");
     lastNP = { title, artist, cover, playing, progress, duration, at: Date.now() };
     paintVolume();
+    const wasOff = !el.np.classList.contains("on");
     el.np.classList.add("on");
+    if (wasOff) { setMini(true); clearTimeout(miniTimer); }   // arrenca petit i discret
   }
 
   async function spToggle() {
@@ -860,6 +881,14 @@
     setTimeout(spPoll, 600);
     if (ok !== null) return;
     setTimeout(() => { if (lastNP.title === before) toast("Spotify no ha canviat de cançó. Obre l'app de Spotify a la tauleta.", 6000); }, 1800);
+  }
+
+  /* ---------- gran / petit ---------- */
+  let miniTimer = 0;
+  function setMini(on) { el.np.classList.toggle("mini", !!on); }
+  function scheduleMini() {
+    clearTimeout(miniTimer);
+    miniTimer = setTimeout(() => { if (el.np.classList.contains("on")) setMini(true); }, 7000);
   }
 
   /* ---------- volum ---------- */
@@ -973,12 +1002,20 @@
   });
   $("#sp-switch").addEventListener("click", spSwitchAccount);
   $("#sp-web").addEventListener("click", () => window.open("https://open.spotify.com/", "_blank", "noopener"));
+  // tocar la targeta (fora dels botons) l'eixampla; els botons funcionen sense eixamplar
+  el.np.addEventListener("pointerdown", (e) => {
+    const ctrl = e.target.closest && e.target.closest(".npbtn");
+    if (!ctrl && e.target !== el.npVolRange) setMini(false);
+    scheduleMini();
+  });
+  el.np.addEventListener("pointerup", () => scheduleMini());
   el.npVolRange.addEventListener("input", () => {
     const v = Number(el.npVolRange.value);
     el.npVolRange.style.setProperty("--pct", v + "%");
     volHold = Date.now() + 1800;
     clearTimeout(volTimer);
     volTimer = setTimeout(() => spSetVolume(v), 220);
+    scheduleMini();
   });
   el.npVolRange.addEventListener("change", () => {
     const v = Number(el.npVolRange.value);
