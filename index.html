@@ -447,7 +447,7 @@
 <div id="toast"></div>
 <input type="file" id="fileinput" accept="image/*" multiple hidden>
 
-<script src="config.js?v=1.7.1"></script>
+<script src="config.js?v=1.7.2"></script>
 <script>
 /* ============================================================
    Sala — pantalla de l'habitació
@@ -456,7 +456,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.7.1",
+    version: "1.7.2",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30,
@@ -516,7 +516,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.7.1";
+  const BUILD = "1.7.2";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -618,7 +618,7 @@
      Un servidoret a casa (el Lenovo) publica la carpeta per HTTP: /list?dir=X
      torna la llista d'imatges en JSON i la resta de camins serveixen els
      fitxers. Aquí només llegim aquesta llista; les fotos no es copien enlloc. */
-  const CLOUD = { dir: "", count: 0, error: "", at: 0 };
+  const CLOUD = { dir: "", count: 0, skipped: 0, error: "", at: 0 };
 
   function cloudCfg() { return CFG.photos.cloud || {}; }
   function cloudOn() { return !!cloudCfg().url && !!store.get("photoCloud", true); }
@@ -664,7 +664,10 @@
       }
     }
     const files = (j && j.files) || [];
-    const list = files.map(function (f) {
+    // Chrome no sap veure HEIC (el format per defecte de l'iPhone): els comptem a part
+    const usable = files.filter(function (f) { return /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(String(f.name || f.url || "")); });
+    CLOUD.skipped = files.length - usable.length;
+    const list = usable.map(function (f) {
       let abs = f.url;
       try { abs = new URL(f.url, cloudBase() + "/").href; } catch (e) {}
       return { src: abs, id: "cloud:" + f.url, name: f.name };
@@ -1569,7 +1572,9 @@
       if (!c.url) cs.textContent = "Encara no hi ha cap servidor de fotos configurat.";
       else if (!cloudOn()) cs.textContent = "Desactivada: la pantalla fa servir les fotos triades aquí.";
       else if (CLOUD.error) cs.textContent = "«" + (CLOUD.dir || c.folder) + "»: " + CLOUD.error + ".";
-      else if (CLOUD.at) cs.textContent = "«" + CLOUD.dir + "» · " + CLOUD.count + " foto" + (CLOUD.count === 1 ? "" : "s") + " · comprovat a les " + new Date(CLOUD.at).toLocaleTimeString("ca-ES", { hour: "2-digit", minute: "2-digit" });
+      else if (CLOUD.at) cs.textContent = "«" + CLOUD.dir + "» · " + CLOUD.count + " foto" + (CLOUD.count === 1 ? "" : "s") +
+        (CLOUD.skipped ? " (" + CLOUD.skipped + " en HEIC que no es poden veure; desa-les en JPEG)" : "") +
+        " · comprovat a les " + new Date(CLOUD.at).toLocaleTimeString("ca-ES", { hour: "2-digit", minute: "2-digit" });
       else cs.textContent = "Esperant la primera comprovació…";
     }
     const swc = $("#sw-cloud");
