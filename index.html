@@ -213,6 +213,31 @@
   .sw::after{ content:""; position:absolute; top:3px; left:3px; width:21px; height:21px; border-radius:50%;
     background:#fff; transition:transform 200ms ease; }
   .sw[aria-checked="true"]{ background:#4ade80; }
+
+  /* ---------- perfils de Spotify ---------- */
+  #prof-list .row.prof{ align-items:center; }
+  #prof-list .row.prof.on{ background:rgba(255,255,255,.05); border-radius:14px; padding-left:12px; padding-right:12px; }
+  #prof-list .row.prof.tap{ cursor:pointer; }
+  #prof-list .row.prof.tap:hover{ background:rgba(255,255,255,.07); border-radius:14px; padding-left:12px; padding-right:12px; }
+  .profb{ display:flex; gap:8px; flex:0 0 auto; }
+  .btn.sm{ font-size:13px; padding:8px 12px; border-radius:10px; }
+  #namedlg{
+    position:fixed; inset:0; z-index:50; display:none; align-items:center; justify-content:center;
+    padding:clamp(10px,3vw,40px); background:rgba(4,5,7,.62);
+    -webkit-backdrop-filter:blur(14px); backdrop-filter:blur(14px);
+  }
+  #namedlg.on{ display:flex; }
+  #namedlg .dlg{
+    width:min(430px,100%); background:#101216; border:1px solid rgba(255,255,255,.10);
+    border-radius:20px; padding:22px; box-shadow:0 30px 90px rgba(0,0,0,.6);
+  }
+  #namedlg .top{ display:flex; align-items:center; justify-content:space-between; gap:14px; margin-bottom:14px; }
+  #namedlg h1{ font-size:19px; font-weight:600; margin:0; }
+  #name-input{
+    width:100%; padding:13px 15px; font-size:17px; color:#fff; font-family:inherit;
+    background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.12); border-radius:14px; outline:none;
+  }
+  .dlgrow{ display:flex; justify-content:flex-end; gap:10px; margin-top:16px; }
   .sw[aria-checked="true"]::after{ transform:translateX(19px); }
   #toast{
     position:fixed; left:50%; bottom:34px; transform:translateX(-50%) translateY(20px);
@@ -359,12 +384,14 @@
     </div>
     <button class="btn" id="sp-connect">Connecta</button>
   </div>
+  <h2>Comptes de Spotify</h2>
+  <div id="prof-list"></div>
   <div class="row">
     <div>
-      <div class="lbl">Un altre compte</div>
-      <div class="sub">Tanca la sessió de Spotify en aquest navegador perquè hi pugui entrar un compte diferent.</div>
+      <div class="lbl">Afegeix un compte</div>
+      <div class="sub">S'obre la pantalla de Spotify per entrar-hi. La contrasenya s'escriu allà i no es guarda enlloc.</div>
     </div>
-    <button class="btn ghost" id="sp-switch">Canvia</button>
+    <button class="btn ghost" id="prof-add">Afegeix</button>
   </div>
   <div class="row">
     <div>
@@ -401,6 +428,12 @@
   </div>
 </div></div>
 
+<div id="namedlg"><div class="dlg">
+  <div class="top"><h1>Nom del compte</h1><button class="x" id="name-close" aria-label="Tanca">×</button></div>
+  <input id="name-input" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Com li diem">
+  <div class="dlgrow"><button class="btn ghost" id="name-cancel">Cancel·la</button><button class="btn" id="name-save">Desa</button></div>
+</div></div>
+
 <div id="toast"></div>
 <input type="file" id="fileinput" accept="image/*" multiple hidden>
 
@@ -413,7 +446,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.5.2",
+    version: "1.6.0",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -471,7 +504,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.5.2";
+  const BUILD = "1.6.0";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -751,31 +784,111 @@
     location.href = u.toString();
   }
 
-  /* Canviar de compte: Spotify no té cap paràmetre per tornar a l'app després
-     de tancar la sessió, així que la tanquem en una finestra petita (una
-     navegació de primer nivell, que sí que esborra la galeta de sessió) i tot
-     seguit comencem l'autorització. Amb show_dialog=true Spotify ensenya la
-     pantalla de permís i el formulari d'entrada del compte nou. */
-  function spSwitchAccount() {
+  /* Afegir un compte: Spotify no té cap paràmetre per tornar a l'app després de
+     tancar la sessió, així que la tanquem en una finestra petita (una navegació
+     de primer nivell, que sí que esborra la galeta de sessió) i tot seguit
+     comencem l'autorització. Amb show_dialog=true Spotify ensenya la pantalla de
+     permís i el formulari d'entrada del compte nou. El compte actual no es toca:
+     els seus tokens segueixen desats al seu perfil. */
+  function spAddAccount() {
     if (!CFG.spotify.clientId) { toast("Spotify encara no està activat en aquesta versió.", 5000); return; }
-    store.del("sp_tokens");
-    SP.token = null; SP.refresh = null; SP.state = null; SP.deviceId = null; SP.exp = 0;
-    el.np.classList.remove("on");
-    refreshSheet();
+    store.set("sp_pending", "new");
     let w = null;
     try { w = window.open("https://accounts.spotify.com/logout", "salaLogout", "width=520,height=680"); } catch (e) { w = null; }
-    toast(w ? "Tancant la sessió de Spotify. Tria el compte nou quan t'ho demani." : "Obre la finestra que s'ha bloquejat per poder canviar de compte.", 7000);
+    toast(w ? "Entra amb el compte nou a la finestra de Spotify." : "Obre la finestra que s'ha bloquejat per afegir el compte.", 7000);
     setTimeout(() => {
       try { if (w && !w.closed) w.close(); } catch (e) {}
       spConnect({ showDialog: true });
     }, 2800);
   }
 
+  /* Canviar de perfil: no torna a demanar res si el token de refresc encara val.
+     Reiniciem la pàgina perquè el reproductor i les crides comencin nets amb el
+     compte nou. */
+  function switchProfile(id) {
+    if (id === PROF.active) return;
+    if (!profActivate(id)) return;
+    toast("Canviant de compte…", 1500);
+    setTimeout(() => location.reload(), 300);
+  }
+
+  function removeProfile(p) {
+    if (!confirm("Treure el compte «" + p.name + "» d'aquesta tauleta?")) return;
+    PROF.list = PROF.list.filter((x) => x.id !== p.id);
+    if (PROF.active === p.id) {
+      PROF.active = PROF.list.length ? PROF.list[0].id : "";
+      profSave();
+      if (PROF.active) profActivate(PROF.active);
+      else { store.del("sp_tokens"); SP.token = null; SP.refresh = null; SP.exp = 0; }
+      location.reload();
+      return;
+    }
+    profSave(); renderProfiles(); refreshSheet();
+    toast("Compte tret");
+  }
+
+  let nameTarget = null;
+  function openNameDialog(p) {
+    nameTarget = p;
+    const inp = $("#name-input");
+    inp.value = p.name;
+    $("#namedlg").classList.add("on");
+    setTimeout(() => { try { inp.focus(); inp.select(); } catch (e) {} }, 120);
+  }
+  function closeNameDialog() { $("#namedlg").classList.remove("on"); nameTarget = null; }
+  function saveName() {
+    if (!nameTarget) { closeNameDialog(); return; }
+    const v = ($("#name-input").value || "").trim().slice(0, 24);
+    if (v) { nameTarget.name = v; profSave(); }
+    closeNameDialog(); renderProfiles(); refreshSheet();
+    if (v) toast("Nom desat");
+  }
+
+  function renderProfiles() {
+    const box = $("#prof-list");
+    if (!box) return;
+    box.textContent = "";
+    if (!PROF.list.length) {
+      const d = document.createElement("div");
+      d.className = "row";
+      const t = document.createElement("div");
+      const l = document.createElement("div"); l.className = "lbl"; l.textContent = "Cap compte desat";
+      const sb = document.createElement("div"); sb.className = "sub";
+      sb.textContent = "Afegeix-ne un i quedarà desat aquí per canviar-hi quan vulguis.";
+      t.appendChild(l); t.appendChild(sb); d.appendChild(t);
+      box.appendChild(d);
+      return;
+    }
+    PROF.list.forEach((p) => {
+      const row = document.createElement("div");
+      row.className = "row prof" + (p.id === PROF.active ? " on" : "");
+      const info = document.createElement("div");
+      const l = document.createElement("div"); l.className = "lbl"; l.textContent = p.name;
+      const sb = document.createElement("div"); sb.className = "sub";
+      sb.textContent = p.id === PROF.active ? "En ús en aquesta pantalla" : "Toca per passar-hi";
+      info.appendChild(l); info.appendChild(sb);
+      const btns = document.createElement("div"); btns.className = "profb";
+      const rn = document.createElement("button");
+      rn.className = "btn ghost sm"; rn.textContent = "Nom";
+      rn.addEventListener("click", (e) => { e.stopPropagation(); openNameDialog(p); });
+      const rm = document.createElement("button");
+      rm.className = "btn ghost sm"; rm.textContent = "Treu";
+      rm.addEventListener("click", (e) => { e.stopPropagation(); removeProfile(p); });
+      btns.appendChild(rn); btns.appendChild(rm);
+      row.appendChild(info); row.appendChild(btns);
+      if (p.id !== PROF.active) {
+        row.classList.add("tap");
+        row.addEventListener("click", () => switchProfile(p.id));
+      }
+      box.appendChild(row);
+    });
+  }
+
   async function spHandleRedirect() {
     const p = new URLSearchParams(location.search);
     const code = p.get("code"), st = p.get("state"), err = p.get("error");
     if (err) { history.replaceState({}, "", redirectUri()); toast("Spotify: " + err, 5000); return; }
-    if (!code) return;
+    if (!code) { store.del("sp_pending"); return; }
     const saved = store.get("sp_pkce", null);
     history.replaceState({}, "", redirectUri());
     if (!saved || saved.state !== st) { toast("Spotify: la connexió no ha quadrat, torna-ho a provar.", 5000); return; }
@@ -788,6 +901,23 @@
     });
     if (!r.ok) { toast("Spotify: no s'ha pogut connectar (" + r.status + ")", 5000); return; }
     const j = await r.json();
+    const pending = store.get("sp_pending", "");
+    store.del("sp_pending");
+    if (pending === "new" || !profCurrent()) {
+      // compte nou: el desem com un perfil i reiniciem per carregar-lo
+      const tok = {
+        access: j.access_token,
+        refresh: j.refresh_token || SP.refresh || "",
+        exp: Date.now() + (j.expires_in ? j.expires_in * 1000 : 3600000)
+      };
+      const nm = await spAccountName(tok.access);
+      profAdd(nm, tok);
+      store.set("sp_tokens", { access: tok.access, refresh: tok.refresh, exp: tok.exp });
+      store.del("sp_pkce");
+      toast("Compte afegit: " + nm, 4000);
+      setTimeout(() => location.reload(), 800);
+      return;
+    }
     saveTokens(j);
     store.del("sp_pkce");
     toast("Spotify connectat");
@@ -799,10 +929,74 @@
     if (j.refresh_token) SP.refresh = j.refresh_token;
     SP.exp = Date.now() + (j.expires_in ? j.expires_in * 1000 : 3600000);
     store.set("sp_tokens", { access: SP.token, refresh: SP.refresh, exp: SP.exp });
+    const p = profCurrent();
+    if (p) { p.access = SP.token; p.refresh = SP.refresh; p.exp = SP.exp; profSave(); }
   }
-  function loadTokens() {
+  /* ---------- perfils de Spotify ----------
+     Cada compte desa el seu refresh token en aquest navegador amb un nom
+     llegible. Canviar de perfil és un toc: es carrega el token d'aquell compte
+     i la pàgina es reinicia. No es guarda cap contrasenya enlloc: només
+     s'escriu a la pantalla de Spotify quan s'afegeix un compte. */
+  const PROF = { list: [], active: "" };
+
+  function profCurrent() {
+    for (let i = 0; i < PROF.list.length; i++) if (PROF.list[i].id === PROF.active) return PROF.list[i];
+    return null;
+  }
+  function profSave() { store.set("sp_profiles", PROF.list); store.set("sp_active", PROF.active); }
+
+  function profLoad() {
+    let list = store.get("sp_profiles", []);
+    if (!Array.isArray(list)) list = [];
+    let active = store.get("sp_active", "");
+    // migració: un compte connectat abans que existissin els perfils
     const t = store.get("sp_tokens", null);
-    if (t && t.refresh) { SP.token = t.access; SP.refresh = t.refresh; SP.exp = t.exp || 0; }
+    if (!list.length && t && t.refresh) {
+      list = [{ id: "p" + Date.now(), name: "Compte 1", access: t.access || "", refresh: t.refresh, exp: t.exp || 0, at: Date.now() }];
+      active = list[0].id;
+    }
+    let found = null;
+    for (let i = 0; i < list.length; i++) if (list[i].id === active) found = list[i];
+    if (!found) active = list.length ? list[0].id : "";
+    PROF.list = list; PROF.active = active; profSave();
+    return profCurrent();
+  }
+
+  function profAdd(name, tok) {
+    const p = {
+      id: "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      name: String(name || "").slice(0, 24) || ("Compte " + (PROF.list.length + 1)),
+      access: tok.access || "", refresh: tok.refresh || "", exp: tok.exp || 0, at: Date.now()
+    };
+    PROF.list.push(p); PROF.active = p.id; profSave();
+    return p;
+  }
+
+  function profActivate(id) {
+    let p = null;
+    for (let i = 0; i < PROF.list.length; i++) if (PROF.list[i].id === id) p = PROF.list[i];
+    if (!p) return false;
+    PROF.active = p.id; profSave();
+    SP.token = p.access; SP.refresh = p.refresh; SP.exp = p.exp || 0;
+    store.set("sp_tokens", { access: SP.token, refresh: SP.refresh, exp: SP.exp });
+    return true;
+  }
+
+  async function spAccountName(access) {
+    try {
+      const r = await fetch("https://api.spotify.com/v1/me", { headers: { Authorization: "Bearer " + access } });
+      if (r.ok) {
+        const j = await r.json();
+        const n = (j && (j.display_name || j.id)) || "";
+        if (n) return String(n).slice(0, 24);
+      }
+    } catch (e) {}
+    return "Compte " + (PROF.list.length + 1);
+  }
+
+  function loadTokens() {
+    const p = profLoad();
+    if (p) { SP.token = p.access; SP.refresh = p.refresh; SP.exp = p.exp || 0; }
   }
   async function spAccess() {
     if (SP.token && Date.now() < SP.exp - 60000) return SP.token;
@@ -1179,10 +1373,19 @@
     await idbClear(); toast("Fotos locals esborrades"); await loadPhotos();
   });
   $("#sp-connect").addEventListener("click", () => {
-    if (SP.refresh) { store.del("sp_tokens"); SP.token = SP.refresh = null; SP.state = null; el.np.classList.remove("on"); refreshSheet(); toast("Spotify desconnectat"); }
-    else spConnect();
+    if (SP.refresh) {
+      // amb perfils, desconnectar vol dir treure el compte actiu de la tauleta
+      const p = profCurrent();
+      if (p) { removeProfile(p); return; }
+      store.del("sp_tokens"); SP.token = SP.refresh = null; SP.state = null; el.np.classList.remove("on"); refreshSheet(); toast("Spotify desconnectat");
+    } else spConnect();
   });
-  $("#sp-switch").addEventListener("click", spSwitchAccount);
+  $("#prof-add").addEventListener("click", spAddAccount);
+  $("#name-close").addEventListener("click", closeNameDialog);
+  $("#name-cancel").addEventListener("click", closeNameDialog);
+  $("#name-save").addEventListener("click", saveName);
+  $("#namedlg").addEventListener("click", (e) => { if (e.target === $("#namedlg")) closeNameDialog(); });
+  $("#name-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveName(); } });
   $("#sp-web").addEventListener("click", () => window.open("https://open.spotify.com/", "_blank", "noopener"));
   // tocar la targeta (fora dels botons) l'eixampla; els botons funcionen sense eixamplar
   el.np.addEventListener("pointerdown", (e) => {
@@ -1245,8 +1448,16 @@
     const gp = null;
     void gp;
     const sb = $("#sp-connect");
-    if (SP.refresh) { sb.textContent = "Desconnecta"; $("#spotify-sub").textContent = SP.deviceId ? "Aquesta tauleta ja surt a Spotify com a «" + (CFG.spotify.deviceName || "Sala") + "»." : "Connectat. Esperant el reproductor…"; }
-    else { sb.textContent = "Connecta"; $("#spotify-sub").textContent = CFG.spotify.clientId ? "Connecta el compte i la tauleta apareixerà a Spotify com un altaveu més." : "Encara no activat en aquesta versió."; }
+    const cur = profCurrent();
+    if (SP.refresh) {
+      sb.textContent = "Desconnecta";
+      $("#spotify-sub").textContent = (cur ? "Connectat com a «" + cur.name + "». " : "") +
+        (SP.deviceId ? "La tauleta surt a Spotify com a «" + (CFG.spotify.deviceName || "Sala") + "»." : "Esperant el reproductor…");
+    } else {
+      sb.textContent = "Connecta";
+      $("#spotify-sub").textContent = CFG.spotify.clientId ? "Connecta el compte i la tauleta apareixerà a Spotify com un altaveu més." : "Encara no activat en aquesta versió.";
+    }
+    renderProfiles();
     $("#ivl-sub").textContent = "Cada " + CFG.display.intervalSeconds + " segons";
     $("#sw-clock").setAttribute("aria-checked", String(store.get("showClock", true)));
     $("#sw-night").setAttribute("aria-checked", String(store.get("nightDim", true)));
