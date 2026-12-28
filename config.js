@@ -1,7 +1,7 @@
 /* Sala — configuració
    Aquest fitxer és l'únic que cal tocar per activar les connexions. */
 window.SALA_CONFIG = {
-  version: "1.0.0",
+  version: "1.0.2",
 
   spotify: {
     // Client ID de l'app de Spotify (públic, no és cap secret).

@@ -327,7 +327,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.0.0",
+    version: "1.0.2",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -367,6 +367,25 @@
       }
     }
     return k;
+  }
+
+  /* Comprovació d'actualitzacions: la pàgina es queda oberta dies,
+     i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
+     hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
+     perquè el navegador no torni a servir la còpia vella. */
+  const BUILD = "1.0.2";
+  async function checkUpdate() {
+    try {
+      const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
+      if (!r.ok) return;
+      const t = await r.text();
+      const m = t.match(/const BUILD = "([^"]+)"/);
+      if (m && m[1] !== BUILD) {
+        const u = new URL(location.href);
+        u.searchParams.set("v", Date.now().toString(36));
+        location.replace(u.toString());
+      }
+    } catch (e) {}
   }
 
   let toastTimer = 0;
@@ -679,13 +698,28 @@
     } catch (e) { return null; }
   }
   async function spApi(path, opts) {
+    const feedback = !!(opts && opts.feedback);
     const t = await spAccess();
-    if (!t) return null;
+    if (!t) { if (feedback) toast("Spotify: sessió perduda. Roda dentada → Connecta", 6000); return null; }
     const r = await fetch("https://api.spotify.com/v1" + path, Object.assign({
       headers: { Authorization: "Bearer " + t }
     }, opts || {}));
     if (r.status === 204) return null;
-    if (!r.ok) return null;
+    if (r.status === 401 || r.status === 403) {
+      // el token ja no val: el marquem caducat perquè spAccess en demani un de nou
+      SP.exp = 0; SP.token = null;
+      store.set("sp_tokens", { access: "", refresh: SP.refresh, exp: 0 });
+      if (feedback) toast("Spotify: sessió caducada. Torna a connectar (roda dentada)", 7000);
+      return null;
+    }
+    if (!r.ok) {
+      if (feedback) {
+        let msg = "Spotify: error " + r.status;
+        try { const e = await r.json(); if (e && e.error && e.error.message) msg = "Spotify: " + e.error.message; } catch (_) {}
+        toast(msg, 6000);
+      }
+      return null;
+    }
     const txt = await r.text();
     return txt ? JSON.parse(txt) : null;
   }
@@ -705,14 +739,18 @@
         getOAuthToken: async (cb) => { const t = await spAccess(); if (t) cb(t); },
         volume: 0.8
       });
-      p.addListener("ready", ({ device_id }) => {
+      p.addListener("ready", async ({ device_id }) => {
         SP.deviceId = device_id; SP.sdkState = "ready";
-        if (CFG.spotify.autoTransfer) {
-          spApi("/me/player", {
-            method: "PUT", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ device_ids: [device_id], play: false })
-          });
-        }
+        if (!CFG.spotify.autoTransfer) return;
+        // Si ja hi ha un altre dispositiu sonant (l'app de Spotify de la tauleta),
+        // no li prenem la reproducció: la pàgina només fa de comandament.
+        const cur = await spApi("/me/player");
+        const other = cur && cur.device && cur.device.id && cur.device.id !== device_id;
+        if (other) return;
+        spApi("/me/player", {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ device_ids: [device_id], play: false })
+        });
       });
       p.addListener("not_ready", () => { SP.sdkState = "not_ready"; });
       p.addListener("player_state_changed", (s) => { SP.state = s; renderNowPlaying(); });
@@ -758,14 +796,14 @@
     const dev = (SP.state && SP.state.device && SP.state.device.id) || SP.deviceId || null;
     const body = dev ? JSON.stringify({ device_id: dev }) : undefined;
     await spApi("/me/player/" + (playing ? "pause" : "play"), {
-      method: "PUT", headers: body ? { "Content-Type": "application/json" } : {}, body
+      method: "PUT", headers: body ? { "Content-Type": "application/json" } : {}, body, feedback: true
     });
     setTimeout(spPoll, 400);
   }
   async function spSkip(dir) {
     const dev = (SP.state && SP.state.device && SP.state.device.id) || SP.deviceId || null;
     const q = dev ? "?device_id=" + encodeURIComponent(dev) : "";
-    await spApi("/me/player/" + (dir > 0 ? "next" : "previous") + q, { method: "POST" });
+    await spApi("/me/player/" + (dir > 0 ? "next" : "previous") + q, { method: "POST", feedback: true });
     setTimeout(spPoll, 600);
   }
 
@@ -924,6 +962,15 @@
       setTimeout(() => toast("Toca la roda dentada per triar les fotos", 6000), 1400);
     }
     wakeUI();
+    // neteja el paràmetre de versió de la URL
+    if (location.search.indexOf("v=") !== -1) {
+      const u = new URL(location.href);
+      u.searchParams.delete("v");
+      history.replaceState({}, "", u.pathname + (u.search || "") + (u.hash || ""));
+    }
+    // i mira si hi ha una versió nova de tant en tant
+    setTimeout(checkUpdate, 45000);
+    setInterval(checkUpdate, 10 * 60 * 1000);
   }
   boot();
 })();
