@@ -281,6 +281,13 @@
   </div>
   <div class="row">
     <div>
+      <div class="lbl">Un altre compte</div>
+      <div class="sub">Tanca la sessió de Spotify en aquest navegador perquè hi pugui entrar un compte diferent.</div>
+    </div>
+    <button class="btn ghost" id="sp-switch">Canvia</button>
+  </div>
+  <div class="row">
+    <div>
       <div class="lbl">Obre el reproductor web</div>
       <div class="sub">Alternativa sense connectar res: obre Spotify en una pestanya i deixa-la en segon pla.</div>
     </div>
@@ -326,7 +333,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.1.0",
+    version: "1.2.0",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -372,7 +379,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.1.0";
+  const BUILD = "1.2.0";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -631,11 +638,12 @@
     return { verifier: v, challenge: b64url(d) };
   }
 
-  async function spConnect() {
+  async function spConnect(opts) {
     if (!CFG.spotify.clientId) {
       toast("Spotify encara no està activat en aquesta versió.", 5000);
       return;
     }
+    const showDialog = !!(opts && opts.showDialog);
     const { verifier, challenge } = await pkce();
     const st = b64url(crypto.getRandomValues(new Uint8Array(12)));
     store.set("sp_pkce", { verifier, state: st, at: Date.now() });
@@ -647,7 +655,28 @@
     u.searchParams.set("code_challenge", challenge);
     u.searchParams.set("scope", CFG.spotify.scopes);
     u.searchParams.set("state", st);
+    if (showDialog) u.searchParams.set("show_dialog", "true");
     location.href = u.toString();
+  }
+
+  /* Canviar de compte: Spotify no té cap paràmetre per tornar a l'app després
+     de tancar la sessió, així que la tanquem en una finestra petita (una
+     navegació de primer nivell, que sí que esborra la galeta de sessió) i tot
+     seguit comencem l'autorització. Amb show_dialog=true Spotify ensenya la
+     pantalla de permís i el formulari d'entrada del compte nou. */
+  function spSwitchAccount() {
+    if (!CFG.spotify.clientId) { toast("Spotify encara no està activat en aquesta versió.", 5000); return; }
+    store.del("sp_tokens");
+    SP.token = null; SP.refresh = null; SP.state = null; SP.deviceId = null; SP.exp = 0;
+    el.np.classList.remove("on");
+    refreshSheet();
+    let w = null;
+    try { w = window.open("https://accounts.spotify.com/logout", "salaLogout", "width=520,height=680"); } catch (e) { w = null; }
+    toast(w ? "Tancant la sessió de Spotify. Tria el compte nou quan t'ho demani." : "Obre la finestra que s'ha bloquejat per poder canviar de compte.", 7000);
+    setTimeout(() => {
+      try { if (w && !w.closed) w.close(); } catch (e) {}
+      spConnect({ showDialog: true });
+    }, 2800);
   }
 
   async function spHandleRedirect() {
@@ -755,7 +784,7 @@
       p.addListener("player_state_changed", (s) => { SP.state = s; renderNowPlaying(); });
       p.addListener("initialization_error", (e) => { SP.sdkState = "error:" + (e && e.message); });
       p.addListener("authentication_error", () => { SP.sdkState = "auth"; });
-      p.addListener("account_error", () => { SP.sdkState = "account"; });
+      p.addListener("account_error", () => { SP.sdkState = "account"; toast("Aquest compte de Spotify no és Premium: aquí no pot reproduir música.", 7000); });
       p.addListener("playback_error", () => { SP.sdkState = "playback"; });
       p.connect();
       SP.player = p;
@@ -889,6 +918,7 @@
     if (SP.refresh) { store.del("sp_tokens"); SP.token = SP.refresh = null; SP.state = null; el.np.classList.remove("on"); refreshSheet(); toast("Spotify desconnectat"); }
     else spConnect();
   });
+  $("#sp-switch").addEventListener("click", spSwitchAccount);
   $("#sp-web").addEventListener("click", () => window.open("https://open.spotify.com/", "_blank", "noopener"));
   $("#np-play").addEventListener("click", spToggle);
   $("#np-next").addEventListener("click", () => spSkip(1));
