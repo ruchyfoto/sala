@@ -446,7 +446,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.6.0",
+    version: "1.6.1",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -504,7 +504,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.6.0";
+  const BUILD = "1.6.1";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -980,6 +980,17 @@
     SP.token = p.access; SP.refresh = p.refresh; SP.exp = p.exp || 0;
     store.set("sp_tokens", { access: SP.token, refresh: SP.refresh, exp: SP.exp });
     return true;
+  }
+
+  /* El primer compte que ve d'abans dels perfils es diu «Compte 1». Si Spotify
+     ens diu com es diu de veritat, li posem aquest nom una sola vegada. */
+  async function autoNameFirstProfile() {
+    const p = profCurrent();
+    if (!p || PROF.list.length !== 1 || p.name !== "Compte 1" || !SP.token) return;
+    const nm = await spAccountName(SP.token);
+    if (nm && nm !== p.name && PROF.list.length === 1 && profCurrent() === p) {
+      p.name = nm; profSave(); renderProfiles();
+    }
   }
 
   async function spAccountName(access) {
@@ -1461,7 +1472,7 @@
     $("#ivl-sub").textContent = "Cada " + CFG.display.intervalSeconds + " segons";
     $("#sw-clock").setAttribute("aria-checked", String(store.get("showClock", true)));
     $("#sw-night").setAttribute("aria-checked", String(store.get("nightDim", true)));
-    $("#ver").textContent = "Sala v" + CFG.version;
+    $("#ver").textContent = "Sala v" + BUILD;
   }
 
   /* ------------------------------------------------------------
@@ -1492,6 +1503,7 @@
     tickClock();
     loadTokens();
     await spHandleRedirect();
+    autoNameFirstProfile();
     await loadPhotos();
     if (SP.refresh) spStart();
     keepAwake();
