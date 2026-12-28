@@ -371,7 +371,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.4.1",
+    version: "1.4.2",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -418,7 +418,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.4.1";
+  const BUILD = "1.4.2";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -766,20 +766,30 @@
   }
   async function spApi(path, opts) {
     const feedback = !!(opts && opts.feedback);
-    const t = await spAccess();
+    // atenció: les capçaleres s'han de fusionar, no substituir, o es perd l'Authorization
+    const call = (tok) => {
+      const init = Object.assign({}, opts || {});
+      delete init.feedback;
+      init.headers = Object.assign({ Authorization: "Bearer " + tok }, (opts && opts.headers) || {});
+      return fetch("https://api.spotify.com/v1" + path, init);
+    };
+    let t = await spAccess();
     if (!t) { if (feedback) toast("Spotify: sessió perduda. Roda dentada → Connecta", 6000); return null; }
-    const r = await fetch("https://api.spotify.com/v1" + path, Object.assign({
-      headers: { Authorization: "Bearer " + t }
-    }, opts || {}));
-    if (r.status === 204) return null;
-    if (r.status === 401 || r.status === 403) {
-      // el token ja no val: el marquem caducat perquè spAccess en demani un de nou
+    let r = await call(t);
+    if (r.status === 401) {
+      // token caducat abans d'hora: en demanem un de nou i tornem-ho a provar un cop
       SP.exp = 0; SP.token = null;
+      t = await spAccess();
+      if (t) r = await call(t);
+    }
+    if (r.status === 204) return null;
+    if (r.status === 401) {
       store.set("sp_tokens", { access: "", refresh: SP.refresh, exp: 0 });
       if (feedback) toast("Spotify: sessió caducada. Torna a connectar (roda dentada)", 7000);
       return null;
     }
     if (!r.ok) {
+      // 403 no vol dir que la sessió hagi caigut: pot ser una restricció del dispositiu o del compte
       if (feedback) {
         let msg = "Spotify: error " + r.status;
         try { const e = await r.json(); if (e && e.error && e.error.message) msg = "Spotify: " + e.error.message; } catch (_) {}
