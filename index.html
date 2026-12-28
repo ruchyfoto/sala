@@ -413,7 +413,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.5.0",
+    version: "1.5.1",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -461,7 +461,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.5.0";
+  const BUILD = "1.5.1";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -900,16 +900,42 @@
     el.pkList.appendChild(frag);
   }
 
+  /* Spotify va baixar el màxim de /search de 50 a 10 (febrer 2026) i respon
+     "Invalid limit" a qualsevol limit més gran. Demanem pàgines de 10 i en
+     juntem fins a 30, amb recanvi sense limit si en tornen a canviar el màxim. */
+  async function pkSearch(q, seq) {
+    const PAGE = 10, MAXP = 3;
+    const qs = encodeURIComponent(q);
+    let items = [], total = Infinity, withLimit = true;
+    for (let p = 0; p < MAXP && items.length < total; p++) {
+      let path = "/search?type=playlist&q=" + qs + "&offset=" + (p * PAGE);
+      if (withLimit) path += "&limit=" + PAGE;
+      const res = await spCall(path);
+      if (seq !== PK.seq) return null;
+      if (!res.ok && withLimit && res.status === 400) {
+        // el limit ha estat rebutjat: tornem a començar sense limit (5 per defecte)
+        withLimit = false; items = []; total = Infinity; p = -1; continue;
+      }
+      if (!res.ok) return res;
+      const pl = (res.data && res.data.playlists) || {};
+      total = (typeof pl.total === "number") ? pl.total : 0;
+      const got = (pl.items || []).filter(Boolean);
+      if (!got.length) break;
+      items = items.concat(got);
+      if (!withLimit) break;              // sense limit no podem paginar de 10 en 10
+    }
+    return { status: 200, ok: true, data: { items: items } };
+  }
+
   async function pkLoad(q) {
     PK.q = q;
     const seq = ++PK.seq;
     el.pkList.textContent = "";
     pkMsg(q ? "Cercant…" : "Carregant…", false);
-    const path = q
-      ? "/search?type=playlist&limit=24&q=" + encodeURIComponent(q)
-      : "/me/playlists?limit=50";
-    const res = await spCall(path);
-    if (seq !== PK.seq) return;                    // ja hi ha una cerca més nova
+    const res = q
+      ? await pkSearch(q, seq)
+      : await spCall("/me/playlists?limit=50");
+    if (seq !== PK.seq || !res) return;            // ja hi ha una cerca més nova
     if (!res.ok) {
       if (res.status === 403) {
         pkMsg("Per veure i triar les teves playlists, Spotify necessita que tornis a autoritzar l'aplicació amb aquest permís nou.", true);
@@ -920,9 +946,7 @@
       }
       return;
     }
-    const items = q
-      ? (((res.data && res.data.playlists && res.data.playlists.items) || []).filter(Boolean))
-      : (((res.data && res.data.items) || []).filter(Boolean));
+    const items = (((res.data && res.data.items) || []).filter(Boolean));
     pkRender(items);
   }
 
