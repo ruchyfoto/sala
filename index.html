@@ -112,6 +112,20 @@
   #np-bar i{ display:block; height:100%; width:0; background:rgba(255,255,255,.85); border-radius:3px;
     transition:width 900ms linear; }
   #np-controls{ display:flex; align-items:center; gap:12px; margin-left:14px; }
+  #np-vol{ display:flex; align-items:center; gap:10px; margin-top:14px; }
+  #np-vol svg{ width:24px; height:24px; fill:rgba(255,255,255,.72); flex:0 0 auto; }
+  #np-vol-range{
+    -webkit-appearance:none; appearance:none; flex:1 1 auto; width:100%; height:6px; margin:0;
+    border-radius:3px; outline:none; cursor:pointer; --pct:100%;
+    background:linear-gradient(to right, rgba(255,255,255,.9) 0 var(--pct), rgba(255,255,255,.22) var(--pct) 100%);
+  }
+  #np-vol-range::-webkit-slider-thumb{
+    -webkit-appearance:none; appearance:none; width:22px; height:22px; border-radius:50%;
+    background:#fff; border:0; box-shadow:0 2px 8px rgba(0,0,0,.45); cursor:pointer;
+  }
+  #np-vol-range::-moz-range-thumb{ width:22px; height:22px; border-radius:50%; background:#fff; border:0; cursor:pointer; }
+  #np-vol.off{ opacity:.35; }
+  #np-vol.off #np-vol-range{ cursor:not-allowed; }
   .npbtn{ background:none; border:0; color:#fff; opacity:.82; padding:12px; border-radius:50%;
     display:grid; place-items:center; cursor:pointer; }
   .npbtn:hover{ opacity:1; background:rgba(255,255,255,.08); }
@@ -214,6 +228,10 @@
       <div id="np-title"></div>
       <div id="np-artist"></div>
       <div id="np-bar"><i></i></div>
+      <div id="np-vol">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>
+        <input id="np-vol-range" type="range" min="0" max="100" step="1" value="100" aria-label="Volum">
+      </div>
     </div>
     <div id="np-controls">
       <button class="npbtn" id="np-prev" title="Anterior"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg></button>
@@ -333,7 +351,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.2.0",
+    version: "1.3.0",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -349,6 +367,7 @@
     photos: $("#photos"), empty: $("#empty"), time: $("#time"), date: $("#date"),
     np: $("#nowplaying"), npCover: $("#np-cover"), npTitle: $("#np-title"), npArtist: $("#np-artist"),
     npBar: $("#np-bar i"), npPlayPath: $("#np-play-path"),
+    npVol: $("#np-vol"), npVolRange: $("#np-vol-range"),
     gear: $("#gear"), sheet: $("#sheet"), toast: $("#toast"), file: $("#fileinput"),
     scrim: $("#scrim")
   };
@@ -379,7 +398,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.2.0";
+  const BUILD = "1.3.0";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -768,7 +787,7 @@
         volume: 0.8
       });
       p.addListener("ready", async ({ device_id }) => {
-        SP.deviceId = device_id; SP.sdkState = "ready";
+        SP.deviceId = device_id; SP.sdkDeviceId = device_id; SP.sdkState = "ready";
         if (!CFG.spotify.autoTransfer) return;
         // Si ja hi ha un altre dispositiu sonant (l'app de Spotify de la tauleta),
         // no li prenem la reproducció: la pàgina només fa de comandament.
@@ -816,6 +835,7 @@
     el.npBar.style.width = duration ? (100 * progress / duration).toFixed(2) + "%" : "0%";
     el.npPlayPath.setAttribute("d", playing ? "M6 5h4v14H6zm8 0h4v14h-4z" : "M8 5v14l11-7z");
     lastNP = { title, artist, cover, playing, progress, duration, at: Date.now() };
+    paintVolume();
     el.np.classList.add("on");
   }
 
@@ -840,6 +860,36 @@
     setTimeout(spPoll, 600);
     if (ok !== null) return;
     setTimeout(() => { if (lastNP.title === before) toast("Spotify no ha canviat de cançó. Obre l'app de Spotify a la tauleta.", 6000); }, 1800);
+  }
+
+  /* ---------- volum ---------- */
+  let volHold = 0;        // fins quan no deixem que el poll trepitgi el control
+  let volTimer = 0;
+  function activeDevice() {
+    return (SP.state && SP.state.device) || null;
+  }
+  function paintVolume() {
+    const dev = activeDevice();
+    const ok = !dev || dev.supports_volume !== false;
+    el.npVol.classList.toggle("off", !ok);
+    el.npVolRange.disabled = !ok;
+    el.npVolRange.title = ok ? "Volum del dispositiu" : "Aquest dispositiu no permet controlar el volum des d'aquí";
+    if (!ok) return;
+    if (Date.now() < volHold) return;              // l'usuari l'està movent
+    const v = dev && typeof dev.volume_percent === "number" ? dev.volume_percent : null;
+    if (v !== null && document.activeElement !== el.npVolRange) {
+      el.npVolRange.value = String(v);
+      el.npVolRange.style.setProperty("--pct", v + "%");
+    }
+  }
+  async function spSetVolume(v) {
+    const dev = activeDevice();
+    const id = (dev && dev.id) || SP.deviceId || null;
+    if (SP.player && id && SP.sdkDeviceId && id === SP.sdkDeviceId) {
+      try { await SP.player.setVolume(v / 100); } catch (e) {}
+    }
+    const q = "?volume_percent=" + Math.round(v) + (id ? "&device_id=" + encodeURIComponent(id) : "");
+    await spApi("/me/player/volume" + q, { method: "PUT", feedback: true });
   }
 
   function spStart() {
@@ -920,6 +970,21 @@
   });
   $("#sp-switch").addEventListener("click", spSwitchAccount);
   $("#sp-web").addEventListener("click", () => window.open("https://open.spotify.com/", "_blank", "noopener"));
+  el.npVolRange.addEventListener("input", () => {
+    const v = Number(el.npVolRange.value);
+    el.npVolRange.style.setProperty("--pct", v + "%");
+    volHold = Date.now() + 1800;
+    clearTimeout(volTimer);
+    volTimer = setTimeout(() => spSetVolume(v), 220);
+  });
+  el.npVolRange.addEventListener("change", () => {
+    const v = Number(el.npVolRange.value);
+    volHold = Date.now() + 1800;
+    clearTimeout(volTimer);
+    spSetVolume(v);
+  });
+  el.npVolRange.addEventListener("pointerdown", () => { volHold = Date.now() + 4000; });
+  el.npVolRange.addEventListener("pointerup", () => { volHold = Date.now() + 1800; });
   $("#np-play").addEventListener("click", spToggle);
   $("#np-next").addEventListener("click", () => spSkip(1));
   $("#np-prev").addEventListener("click", () => spSkip(-1));
