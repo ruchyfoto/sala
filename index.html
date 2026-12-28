@@ -268,6 +268,16 @@
   #nowplaying.mini .npbtn svg{ width:22px; height:22px; }
   #nowplaying.mini #np-cover{ transition:width 260ms ease, height 260ms ease; }
 
+  /* pantalles petites o baixes (portàtil de la sala: 1366x768): encara més discret */
+  @media (max-height: 820px), (max-width: 1400px){
+    #nowplaying.mini{ padding:8px 12px 8px 8px; gap:10px; border-radius:16px;
+      max-width:min(330px, 64vw); opacity:.7; }
+    #nowplaying.mini #np-cover{ width:44px; height:44px; border-radius:11px; }
+    #nowplaying.mini #np-title{ font-size:14px; max-width:min(190px, 36vw); }
+    #nowplaying.mini .npbtn{ padding:4px; }
+    #nowplaying.mini .npbtn svg{ width:19px; height:19px; }
+  }
+
   @media (max-width: 900px){
     #nowplaying{ left:var(--pad); right:var(--pad); bottom:calc(var(--pad) + 104px); max-width:none;
       gap:20px; padding:24px 24px 24px 22px; }
@@ -447,7 +457,7 @@
 <div id="toast"></div>
 <input type="file" id="fileinput" accept="image/*" multiple hidden>
 
-<script src="config.js?v=1.7.2"></script>
+<script src="config.js?v=1.7.3"></script>
 <script>
 /* ============================================================
    Sala — pantalla de l'habitació
@@ -456,7 +466,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.7.2",
+    version: "1.7.3",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30,
@@ -516,7 +526,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.7.2";
+  const BUILD = "1.7.3";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -1314,6 +1324,23 @@
     const j = await spApi("/me/player");
     if (j) { SP.state = j; SP.deviceId = (j.device && j.device.id) || SP.deviceId; }
     renderNowPlaying();
+  }
+
+  /* El panell arrenca petit (portada, títol i play). Un toc l'eixampla i es
+     torna a plegar sol al cap de 7 segons sense tocar-lo. */
+  let miniTimer = 0;
+  function setMini(v) {
+    el.np.classList.toggle("mini", !!v);
+    clearTimeout(miniTimer);
+    if (!v) scheduleMini();
+  }
+  function scheduleMini() {
+    clearTimeout(miniTimer);
+    if (el.np.classList.contains("mini")) return;
+    miniTimer = setTimeout(function () {
+      if (Date.now() < volHold) { scheduleMini(); return; }   // no plegar mentre es toca el volum
+      el.np.classList.add("mini");
+    }, 7000);
   }
 
   let lastNP = { title: "", artist: "", cover: "", playing: false, progress: 0, duration: 0, at: 0 };
