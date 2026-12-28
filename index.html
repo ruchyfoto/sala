@@ -348,6 +348,16 @@
   </div>
   <div class="row">
     <div>
+      <div class="lbl">Carpeta del núvol</div>
+      <div class="sub" id="cloud-sub">—</div>
+    </div>
+    <div class="profb">
+      <button class="btn ghost sm" id="cloud-check">Comprova</button>
+      <button class="sw" id="sw-cloud" role="switch" aria-checked="true"></button>
+    </div>
+  </div>
+  <div class="row">
+    <div>
       <div class="lbl">Fotos en aquesta pantalla</div>
       <div class="sub">Tria-les de la galeria o de Google Photos. Es guarden al navegador de la tauleta i no surten d'aquí.</div>
     </div>
@@ -446,15 +456,17 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.6.2",
+    version: "1.7.0",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
-    photos: { json: "photos.json", refreshMinutes: 30 },
+    photos: { json: "photos.json", refreshMinutes: 30,
+      cloud: { url: "", folder: "fotos-familia", refreshMinutes: 5 } },
     display: { intervalSeconds: 14, showClock: true, nightDim: true }
   }, window.SALA_CONFIG || {});
   CFG.spotify = Object.assign({ clientId: "", deviceName: "Sala", autoTransfer: true,
     scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" }, CFG.spotify || {});
   CFG.photos = Object.assign({ json: "photos.json", refreshMinutes: 30, ambientUrl: "" }, CFG.photos || {});
+  CFG.photos.cloud = Object.assign({ url: "", folder: "fotos-familia", refreshMinutes: 5 }, CFG.photos.cloud || {});
   CFG.display = Object.assign({ intervalSeconds: 14, showClock: true, nightDim: true }, CFG.display || {});
 
   /* El selector de playlists necessita dos permisos més. Si la config no els
@@ -504,7 +516,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.6.2";
+  const BUILD = "1.7.0";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -600,11 +612,76 @@
 
   let photoList = [];      // [{src, id}]
   let photoSource = "none";
+  let photoSig = "";
+
+  /* ---- carpeta del núvol ----
+     Un servidoret a casa (el Lenovo) publica la carpeta per HTTP: /list?dir=X
+     torna la llista d'imatges en JSON i la resta de camins serveixen els
+     fitxers. Aquí només llegim aquesta llista; les fotos no es copien enlloc. */
+  const CLOUD = { dir: "", count: 0, error: "", at: 0 };
+
+  function cloudCfg() { return CFG.photos.cloud || {}; }
+  function cloudOn() { return !!cloudCfg().url && !!store.get("photoCloud", true); }
+  function cloudBase() { return String(cloudCfg().url || "").replace(/\/+$/, ""); }
+  function normName(s) {
+    return String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+  }
+
+  async function cloudList(dir) {
+    const r = await fetch(cloudBase() + "/list?dir=" + encodeURIComponent(dir || ""), { cache: "no-store" });
+    if (!r.ok) { const e = new Error("HTTP " + r.status); e.status = r.status; throw e; }
+    return await r.json();
+  }
+
+  async function cloudPhotos() {
+    const c = cloudCfg();
+    if (!c.url) return [];
+    let dir = String(c.folder || "");
+    let j = null;
+    try {
+      j = await cloudList(dir);
+    } catch (e) {
+      if (e.status !== 404) {
+        CLOUD.error = "no hi puc arribar (" + e.message + ")"; CLOUD.dir = dir; CLOUD.count = 0; CLOUD.at = Date.now();
+        return [];
+      }
+      // la carpeta no té aquest nom exacte: busquem-ne una que s'hi assembli
+      try {
+        const root = await cloudList("");
+        const dirs = root.dirs || [];
+        const want = normName(dir);
+        let hit = dirs.filter(function (d) { return normName(d) === want; })[0];
+        if (!hit) hit = dirs.filter(function (d) { return normName(d).indexOf("fotos") === 0; })[0];
+        if (!hit) {
+          CLOUD.error = "no trobo la carpeta"; CLOUD.dir = ""; CLOUD.count = 0; CLOUD.at = Date.now();
+          return [];
+        }
+        dir = hit;
+        j = await cloudList(dir);
+      } catch (e2) {
+        CLOUD.error = "no hi puc arribar (" + (e2.message || e2) + ")"; CLOUD.dir = dir; CLOUD.count = 0; CLOUD.at = Date.now();
+        return [];
+      }
+    }
+    const files = (j && j.files) || [];
+    const list = files.map(function (f) {
+      let abs = f.url;
+      try { abs = new URL(f.url, cloudBase() + "/").href; } catch (e) {}
+      return { src: abs, id: "cloud:" + f.url, name: f.name };
+    });
+    CLOUD.dir = dir; CLOUD.count = list.length; CLOUD.error = ""; CLOUD.at = Date.now();
+    return list;
+  }
 
   async function loadPhotos() {
     let list = [], src = "none";
-    // 0) Google Photos: marc de fotos (Ambient API) a través de la funció de Supabase
-    if (CFG.photos.ambientUrl) {
+    // 0) carpeta del núvol (el servidor de fotos de casa)
+    if (cloudOn()) {
+      const cl = await cloudPhotos();
+      if (cl && cl.length) { list = cl; src = "cloud"; }
+    }
+    // 0b) Google Photos: marc de fotos (Ambient API) a través de la funció de Supabase
+    if (!list.length && CFG.photos.ambientUrl) {
       const k = salaKey();
       if (k) {
         try {
@@ -645,12 +722,13 @@
     if (!list.length) { list = DEMO.map((u, i) => ({ src: u, id: "demo" + i })); src = "demo"; }
     photoList = list;
     photoSource = src;
+    const sig = src + "|" + list.map(function (x) { return x.id || x.src; }).join("|");
     renderPhotoInfo();
-    restartCarousel();
+    if (sig !== photoSig) { photoSig = sig; restartCarousel(); }
   }
 
   function renderPhotoInfo() {
-    const label = { ambient: "Google Photos", google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple", none: "—" }[photoSource] || "—";
+    const label = { cloud: "Carpeta del núvol", ambient: "Google Photos", google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple", none: "—" }[photoSource] || "—";
     const s = $("#photos-src"); if (s) s.textContent = label;
     const c = $("#photos-count"); if (c) c.textContent = photoList.length;
     el.empty.classList.toggle("on", photoSource === "none");
@@ -1379,6 +1457,20 @@
   function openSheet() { el.sheet.classList.add("on"); refreshSheet(); }
   function closeSheet() { el.sheet.classList.remove("on"); wakeUI(); }
 
+  $("#sw-cloud").addEventListener("click", async () => {
+    const on = !store.get("photoCloud", true);
+    store.set("photoCloud", on);
+    refreshSheet();
+    await loadPhotos();
+    toast(on ? "Fotos de la carpeta del núvol" : "Fotos triades en aquesta tauleta");
+  });
+  $("#cloud-check").addEventListener("click", async () => {
+    toast("Comprovant la carpeta…", 2500);
+    await loadPhotos();
+    refreshSheet();
+    if (CLOUD.error) toast("Carpeta: " + CLOUD.error, 6000);
+    else toast(CLOUD.count + " foto" + (CLOUD.count === 1 ? "" : "s") + " a «" + CLOUD.dir + "»", 4000);
+  });
   $("#pick").addEventListener("click", () => el.file.click());
   $("#empty-pick").addEventListener("click", () => el.file.click());
   $("#clear").addEventListener("click", async () => {
@@ -1457,7 +1549,7 @@
 
   function refreshSheet() {
     $("#photos-count").textContent = photoList.length;
-    $("#photos-src").textContent = ({ ambient: "Google Photos", google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple" })[photoSource] || "—";
+    $("#photos-src").textContent = ({ cloud: "Carpeta del núvol", ambient: "Google Photos", google: "Google Photos (automàtic)", local: "Les que has triat", demo: "Fotos d'exemple" })[photoSource] || "—";
     const gp = null;
     void gp;
     const sb = $("#sp-connect");
@@ -1471,6 +1563,17 @@
       $("#spotify-sub").textContent = CFG.spotify.clientId ? "Connecta el compte i la tauleta apareixerà a Spotify com un altaveu més." : "Encara no activat en aquesta versió.";
     }
     renderProfiles();
+    const cs = $("#cloud-sub");
+    if (cs) {
+      const c = cloudCfg();
+      if (!c.url) cs.textContent = "Encara no hi ha cap servidor de fotos configurat.";
+      else if (!cloudOn()) cs.textContent = "Desactivada: la pantalla fa servir les fotos triades aquí.";
+      else if (CLOUD.error) cs.textContent = "«" + (CLOUD.dir || c.folder) + "»: " + CLOUD.error + ".";
+      else if (CLOUD.at) cs.textContent = "«" + CLOUD.dir + "» · " + CLOUD.count + " foto" + (CLOUD.count === 1 ? "" : "s") + " · comprovat a les " + new Date(CLOUD.at).toLocaleTimeString("ca-ES", { hour: "2-digit", minute: "2-digit" });
+      else cs.textContent = "Esperant la primera comprovació…";
+    }
+    const swc = $("#sw-cloud");
+    if (swc) swc.setAttribute("aria-checked", String(!!store.get("photoCloud", true)));
     $("#ivl-sub").textContent = "Cada " + CFG.display.intervalSeconds + " segons";
     $("#sw-clock").setAttribute("aria-checked", String(store.get("showClock", true)));
     $("#sw-night").setAttribute("aria-checked", String(store.get("nightDim", true)));
@@ -1511,7 +1614,8 @@
     keepAwake();
     document.addEventListener("click", function once() { goFullscreen(); document.removeEventListener("click", once); }, { once: true });
     // refresca la llista de Google Photos de tant en tant
-    setInterval(loadPhotos, Math.max(5, CFG.photos.refreshMinutes) * 60000);
+    const every = cloudOn() ? Math.max(1, cloudCfg().refreshMinutes || 5) : Math.max(5, CFG.photos.refreshMinutes);
+    setInterval(loadPhotos, every * 60000);
     // primer consell
     if (!store.get("seen", false)) {
       store.set("seen", true);

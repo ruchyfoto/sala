@@ -17,7 +17,16 @@ window.SALA_CONFIG = {
     // La clau del dispositiu arriba a l'enllaç (#k=...) i es queda al navegador.
     ambientUrl: "https://fwpogtzmqawmgkqbpeot.supabase.co/functions/v1/sala",
     json: "photos.json",
-    refreshMinutes: 30
+    refreshMinutes: 30,
+
+    // Carpeta del núvol: el servidor de fotos de casa (el Lenovo).
+    // A la mateixa màquina: http://localhost:8099
+    // Des d'un altre aparell de la xarxa Tailscale: https://<servidor>.<tailnet>.ts.net
+    cloud: {
+      url: "http://localhost:8099",
+      folder: "fotos-familia",
+      refreshMinutes: 5
+    }
   },
 
   display: {
