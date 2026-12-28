@@ -447,7 +447,7 @@
 <div id="toast"></div>
 <input type="file" id="fileinput" accept="image/*" multiple hidden>
 
-<script src="config.js"></script>
+<script src="config.js?v=1.7.1"></script>
 <script>
 /* ============================================================
    Sala — pantalla de l'habitació
@@ -456,7 +456,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.7.0",
+    version: "1.7.1",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30,
@@ -516,7 +516,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.7.0";
+  const BUILD = "1.7.1";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
