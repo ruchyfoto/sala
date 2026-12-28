@@ -89,33 +89,33 @@
   /* ---------- now playing ---------- */
   #nowplaying{
     position:absolute; right:var(--pad); bottom:calc(var(--pad) - 6px);
-    display:flex; align-items:center; gap:16px;
-    padding:14px 20px 14px 14px; border-radius:20px;
+    display:flex; align-items:center; gap:22px;
+    padding:20px 26px 20px 20px; border-radius:26px;
     background:var(--glass); border:1px solid var(--line);
     -webkit-backdrop-filter: blur(28px) saturate(140%); backdrop-filter: blur(28px) saturate(140%);
-    box-shadow:0 18px 50px rgba(0,0,0,.35);
-    max-width:min(520px, 46vw);
+    box-shadow:0 22px 60px rgba(0,0,0,.38);
+    max-width:min(760px, 58vw);
     opacity:0; transform:translateY(16px); pointer-events:none;
     transition:opacity 650ms ease, transform 650ms ease;
   }
   #nowplaying.on{ opacity:1; transform:translateY(0); pointer-events:auto; }
   #np-cover{
-    width:66px; height:66px; border-radius:12px; object-fit:cover; background:#222;
-    box-shadow:0 6px 18px rgba(0,0,0,.4); flex:0 0 auto;
+    width:98px; height:98px; border-radius:16px; object-fit:cover; background:#222;
+    box-shadow:0 8px 24px rgba(0,0,0,.45); flex:0 0 auto;
   }
   #np-body{ min-width:0; }
-  #np-title{ font-size:clamp(14px,1.45vw,18px); font-weight:600; letter-spacing:-.01em;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:34vw; }
-  #np-artist{ font-size:clamp(11px,1.15vw,14px); color:var(--muted); margin-top:3px;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:34vw; }
-  #np-bar{ height:2px; background:rgba(255,255,255,.18); border-radius:2px; margin-top:10px; overflow:hidden; }
-  #np-bar i{ display:block; height:100%; width:0; background:rgba(255,255,255,.85); border-radius:2px;
+  #np-title{ font-size:clamp(19px,2.05vw,27px); font-weight:600; letter-spacing:-.012em;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:36vw; }
+  #np-artist{ font-size:clamp(14px,1.5vw,19px); color:var(--muted); margin-top:5px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:36vw; }
+  #np-bar{ height:3px; background:rgba(255,255,255,.18); border-radius:3px; margin-top:14px; overflow:hidden; }
+  #np-bar i{ display:block; height:100%; width:0; background:rgba(255,255,255,.85); border-radius:3px;
     transition:width 900ms linear; }
-  #np-controls{ display:flex; align-items:center; gap:6px; margin-left:6px; }
+  #np-controls{ display:flex; align-items:center; gap:8px; margin-left:10px; }
   .npbtn{ background:none; border:0; color:#fff; opacity:.82; padding:8px; border-radius:50%;
     display:grid; place-items:center; cursor:pointer; }
   .npbtn:hover{ opacity:1; background:rgba(255,255,255,.08); }
-  .npbtn svg{ width:18px; height:18px; fill:currentColor; }
+  .npbtn svg{ width:24px; height:24px; fill:currentColor; }
 
   /* ---------- chrome / buttons ---------- */
   #gear{
@@ -179,7 +179,11 @@
   #toast.on{ opacity:1; transform:translateX(-50%) translateY(0); }
   #tapzone{ position:absolute; inset:0; z-index:5; }
   @media (max-width: 760px){
-    #nowplaying{ left:var(--pad); right:var(--pad); bottom:calc(var(--pad) + 96px); max-width:none; }
+    #nowplaying{ left:var(--pad); right:var(--pad); bottom:calc(var(--pad) + 96px); max-width:none;
+      gap:16px; padding:16px 18px 16px 16px; }
+    #np-cover{ width:76px; height:76px; border-radius:13px; }
+    #np-title{ font-size:17px; max-width:none; }
+    #np-artist{ font-size:13px; max-width:none; }
     #time{ font-size:clamp(48px, 16vw, 92px); }
   }
 </style>
