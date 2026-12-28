@@ -351,7 +351,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.3.0",
+    version: "1.3.1",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -398,7 +398,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.3.0";
+  const BUILD = "1.3.1";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -870,10 +870,11 @@
   }
   function paintVolume() {
     const dev = activeDevice();
-    const ok = !dev || dev.supports_volume !== false;
+    const has = !!dev;
+    const ok = has && dev.supports_volume !== false;
     el.npVol.classList.toggle("off", !ok);
     el.npVolRange.disabled = !ok;
-    el.npVolRange.title = ok ? "Volum del dispositiu" : "Aquest dispositiu no permet controlar el volum des d'aquí";
+    el.npVolRange.title = !has ? "Cap dispositiu sonant" : (ok ? "Volum del dispositiu" : "Aquest dispositiu no permet controlar el volum des d'aquí");
     if (!ok) return;
     if (Date.now() < volHold) return;              // l'usuari l'està movent
     const v = dev && typeof dev.volume_percent === "number" ? dev.volume_percent : null;
