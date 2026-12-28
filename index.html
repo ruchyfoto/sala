@@ -37,7 +37,7 @@
   .slide .bg{
     position:absolute; inset:0; width:100%; height:100%;
     object-fit:cover; object-position:center;
-    filter: blur(46px) saturate(115%) brightness(.40);
+    filter: blur(46px) saturate(115%) brightness(.62);
     transform: scale(1.12);
     will-change: transform;
     animation: drift 40s ease-in-out infinite alternate;
@@ -66,8 +66,8 @@
   #scrim{
     position:absolute; inset:0; pointer-events:none;
     background:
-      linear-gradient(to top, rgba(0,0,0,.78) 0%, rgba(0,0,0,.30) 26%, rgba(0,0,0,0) 52%),
-      linear-gradient(to bottom, rgba(0,0,0,.42) 0%, rgba(0,0,0,0) 26%);
+      linear-gradient(to top, rgba(0,0,0,.60) 0%, rgba(0,0,0,.20) 24%, rgba(0,0,0,0) 50%),
+      linear-gradient(to bottom, rgba(0,0,0,.30) 0%, rgba(0,0,0,0) 24%);
     transition:opacity 900ms ease;
   }
   #clock{
@@ -81,7 +81,8 @@
   }
   #date{
     margin-top:12px; font-size:clamp(11px, 1.25vw, 15px); letter-spacing:.24em;
-    text-transform:uppercase; color:var(--muted); font-weight:500;
+    text-transform:uppercase; color:rgba(255,255,255,.78); font-weight:500;
+    text-shadow:0 1px 18px rgba(0,0,0,.55);
   }
   body.nochrome #clock{ opacity:0; transform:translateY(14px); }
   body.nochrome #nowplaying{ opacity:0; transform:translateY(14px); }
@@ -457,7 +458,7 @@
 <div id="toast"></div>
 <input type="file" id="fileinput" accept="image/*" multiple hidden>
 
-<script src="config.js?v=1.7.3"></script>
+<script src="config.js?v=1.7.4"></script>
 <script>
 /* ============================================================
    Sala — pantalla de l'habitació
@@ -466,7 +467,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.7.3",
+    version: "1.7.4",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30,
@@ -526,7 +527,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.7.3";
+  const BUILD = "1.7.4";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -565,9 +566,9 @@
     let dim = 0;
     if (on) {
       const h = now.getHours() + now.getMinutes() / 60;
-      if (h >= 23.5 || h < 7.5) dim = 0.55;
+      if (h >= 23.5 || h < 7.5) dim = 0.40;
     }
-    el.scrim.style.opacity = String(1 - dim * 0.55);
+    el.scrim.style.opacity = String(1 - dim * 0.5);
     document.documentElement.style.filter = dim ? "brightness(" + (1 - dim) + ")" : "";
   }
   setInterval(tickClock, 1000);
