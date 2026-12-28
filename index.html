@@ -439,6 +439,22 @@
     <button class="btn ghost" id="ivl">Canvia</button>
   </div>
 
+  <h2>Aplicació</h2>
+  <div class="row">
+    <div>
+      <div class="lbl">Recarrega la pàgina</div>
+      <div class="sub">Per si vols veure de seguida una versió nova o tornar a començar.</div>
+    </div>
+    <button class="btn ghost" id="app-reload">Recarrega</button>
+  </div>
+  <div class="row">
+    <div>
+      <div class="lbl">Tanca el mode sala</div>
+      <div class="sub">Surt de la pantalla completa i, si el navegador ho permet, tanca la finestra.</div>
+    </div>
+    <button class="btn ghost" id="app-quit">Tanca</button>
+  </div>
+
   <div class="note">
     Perquè no s'apagui mai: a la tauleta, <strong>Ajustos → Pantalla → Mantén la pantalla encesa</strong> (o «Stay awake») mentre està carregant, i deixa aquesta pàgina oberta a pantalla completa.
   </div>
@@ -458,7 +474,7 @@
 <div id="toast"></div>
 <input type="file" id="fileinput" accept="image/*" multiple hidden>
 
-<script src="config.js?v=1.7.4"></script>
+<script src="config.js?v=1.7.5"></script>
 <script>
 /* ============================================================
    Sala — pantalla de l'habitació
@@ -467,7 +483,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.7.4",
+    version: "1.7.5",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30,
@@ -527,7 +543,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.7.4";
+  const BUILD = "1.7.5";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
@@ -1515,6 +1531,26 @@
       if (p) { removeProfile(p); return; }
       store.del("sp_tokens"); SP.token = SP.refresh = null; SP.state = null; el.np.classList.remove("on"); refreshSheet(); toast("Spotify desconnectat");
     } else spConnect();
+  });
+  $("#app-reload").addEventListener("click", () => {
+    toast("Recarregant…", 1500);
+    setTimeout(() => location.reload(), 200);
+  });
+  /* Des d'una pàgina no es pot tancar una finestra que no ha obert el propi
+     JavaScript (Chrome ho bloqueja al mode quiosc). Així que primer sortim de
+     la pantalla completa, que torna a ensenyar els botons de la finestra, i
+     proven de tancar; si no es pot, ho diem. */
+  $("#app-quit").addEventListener("click", async () => {
+    let left = false;
+    try { if (document.fullscreenElement && document.exitFullscreen) { await document.exitFullscreen(); left = true; } } catch (e) {}
+    try { window.close(); } catch (e) {}
+    setTimeout(() => {
+      if (!document.hidden) {
+        toast(left
+          ? "Ja no ets a pantalla completa: tanca la finestra amb la creu de dalt."
+          : "El navegador no deixa tancar la finestra des d'aquí: fes servir Alt+F4 o la barra de tasques.", 9000);
+      }
+    }, 700);
   });
   $("#prof-add").addEventListener("click", spAddAccount);
   $("#name-close").addEventListener("click", closeNameDialog);
