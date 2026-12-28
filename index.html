@@ -88,7 +88,7 @@
 
   /* ---------- now playing ---------- */
   #nowplaying{
-    position:absolute; right:var(--pad); bottom:calc(var(--pad) - 6px);
+    position:absolute; right:var(--pad); bottom:calc(var(--pad) - 6px); z-index:8;
     display:flex; align-items:center; gap:22px;
     padding:20px 26px 20px 20px; border-radius:26px;
     background:var(--glass); border:1px solid var(--line);
@@ -755,15 +755,18 @@
 
   async function spToggle() {
     const playing = lastNP.playing;
-    const body = SP.deviceId ? JSON.stringify({ device_id: SP.deviceId }) : undefined;
+    const dev = (SP.state && SP.state.device && SP.state.device.id) || SP.deviceId || null;
+    const body = dev ? JSON.stringify({ device_id: dev }) : undefined;
     await spApi("/me/player/" + (playing ? "pause" : "play"), {
       method: "PUT", headers: body ? { "Content-Type": "application/json" } : {}, body
     });
-    setTimeout(spPoll, 500);
+    setTimeout(spPoll, 400);
   }
   async function spSkip(dir) {
-    await spApi("/me/player/" + (dir > 0 ? "next" : "previous"), { method: "POST" });
-    setTimeout(spPoll, 700);
+    const dev = (SP.state && SP.state.device && SP.state.device.id) || SP.deviceId || null;
+    const q = dev ? "?device_id=" + encodeURIComponent(dev) : "";
+    await spApi("/me/player/" + (dir > 0 ? "next" : "previous") + q, { method: "POST" });
+    setTimeout(spPoll, 600);
   }
 
   function spStart() {
