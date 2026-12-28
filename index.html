@@ -194,6 +194,7 @@
   #tapzone{ position:absolute; inset:0; z-index:5; }
   /* ---------- estat petit (per defecte) ---------- */
   #nowplaying.mini{
+    left:auto; right:var(--pad);
     gap:14px; padding:10px 16px 10px 10px; border-radius:20px;
     max-width:min(420px, 72vw); opacity:.8;
     transition:opacity 650ms ease, transform 650ms ease, padding 260ms ease, gap 260ms ease, border-radius 260ms ease;
@@ -370,7 +371,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.4.0",
+    version: "1.4.1",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing" },
     photos: { json: "photos.json", refreshMinutes: 30 },
@@ -417,7 +418,7 @@
      i GitHub Pages guarda l'HTML en memòria cau. Cada 10 minuts mirem si
      hi ha una versió nova i, si n'hi ha, recarreguem amb una URL diferent
      perquè el navegador no torni a servir la còpia vella. */
-  const BUILD = "1.4.0";
+  const BUILD = "1.4.1";
   async function checkUpdate() {
     try {
       const r = await fetch("index.html?ts=" + Date.now(), { cache: "no-store" });
