@@ -109,53 +109,62 @@ say "     $ROOT/{fotos-familia,per-editar}"
 
 # --- 4. copiar les fotos de la família --------------------------------------
 say ""
-say "4/7  Copiant les fotos de la família des del servidor antic..."
+say "4/7  Copiant del servidor antic (fotos de la família i la carpeta Divermax)..."
 if [ "${FOTOS_SKIP_COPY:-0}" = 1 ]; then
   say "     (saltat: FOTOS_SKIP_COPY=1)"
 else
-  "$PY" - "$BASE" "$TOKEN" "$ROOT/fotos-familia" <<'PYCOPY' || say "     (no s'han pogut copiar totes; les pots tornar a provar quan vulguis)"
+  "$PY" - "$BASE" "$TOKEN" "$ROOT" "fotos-familia" "Divermax" <<'PYCOPY' || say "     (alguna cosa no s'ha pogut copiar; es pot tornar a provar quan vulguis)"
 import json, os, sys, urllib.parse, urllib.request
 
-base, tok, dest = sys.argv[1], sys.argv[2], sys.argv[3]
-url = base + "/baixa/" + tok + "?dir=fotos-familia"
-try:
-    with urllib.request.urlopen(url, timeout=30) as r:
-        data = json.load(r)
-except Exception as e:
-    print("     no he pogut llegir la llista del servidor antic (%s)" % e)
-    sys.exit(0)
 
-files = data.get("files") or []
-print("     %d fitxers al servidor antic" % len(files))
-nous = 0
-ja = 0
-for f in files:
-    name = f.get("name") or ""
-    if not name or "/" in name or name.startswith("."):
-        continue
-    out = os.path.join(dest, name)
-    if os.path.exists(out) and os.path.getsize(out) == f.get("bytes"):
-        ja = ja + 1
-        continue
-    try:
-        url = base + "/baixa/" + tok + "/" + urllib.parse.quote(name) + "?dir=fotos-familia"
-        with urllib.request.urlopen(url, timeout=120) as r:
-            with open(out + ".part", "wb") as fh:
-                while True:
-                    b = r.read(1024 * 256)
-                    if not b:
-                        break
-                    fh.write(b)
-        os.replace(out + ".part", out)
-        nous += 1
-        print("     baixada %s (%d bytes)" % (name, os.path.getsize(out)))
-    except Exception as e:
-        print("     no s'ha pogut baixar %s (%s)" % (name, e))
+def copiar(base, tok, folder, dest, files):
+    nous = ja = 0
+    for f in files:
+        name = f.get("name") or ""
+        if not name or "/" in name or name.startswith("."):
+            continue
+        out = os.path.join(dest, name)
+        if os.path.exists(out) and os.path.getsize(out) == f.get("bytes"):
+            ja += 1
+            continue
+        url = (base + "/baixa/" + tok + "/" + urllib.parse.quote(name)
+               + "?dir=" + urllib.parse.quote(folder))
         try:
-            os.unlink(out + ".part")
-        except OSError:
-            pass
-print("     %d fotos noves; %d ja hi eren" % (nous, ja))
+            with urllib.request.urlopen(url, timeout=600) as r:
+                with open(out + ".part", "wb") as fh:
+                    while True:
+                        b = r.read(1024 * 256)
+                        if not b:
+                            break
+                        fh.write(b)
+            os.replace(out + ".part", out)
+            nous += 1
+            print("       baixat %s (%d bytes)" % (name, os.path.getsize(out)))
+        except Exception as e:
+            print("       no s'ha pogut baixar %s (%s)" % (name, e))
+            try:
+                os.unlink(out + ".part")
+            except OSError:
+                pass
+    print("       %s: %d nous, %d ja hi eren" % (folder, nous, ja))
+    return nous
+
+
+base, tok, root = sys.argv[1], sys.argv[2], sys.argv[3]
+total = 0
+for folder in sys.argv[4:]:
+    dest = os.path.join(root, folder)
+    os.makedirs(dest, exist_ok=True)
+    try:
+        with urllib.request.urlopen(base + "/baixa/" + tok + "?dir=" + urllib.parse.quote(folder), timeout=30) as r:
+            data = json.load(r)
+    except Exception as e:
+        print("     %s: no hi és al servidor antic o encara no s'hi pot entrar (%s)" % (folder, e))
+        continue
+    files = data.get("files") or []
+    print("     %s: %d fitxers" % (folder, len(files)))
+    total += copiar(base, tok, folder, dest, files)
+print("     total: %d fitxers nous" % total)
 PYCOPY
 fi
 
