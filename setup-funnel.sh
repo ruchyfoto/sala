@@ -126,18 +126,47 @@ elif ! command -v tailscale >/dev/null 2>&1; then
   say "     no trobo el Tailscale en aquest ordinador."
   say "     Instal·la'l des de https://tailscale.com/download/linux i torna a passar aquest guió."
 else
-  if tailscale funnel --bg 8098 </dev/null >/tmp/fotos-sala-funnel.txt 2>&1; then
+  # El primer cop, el Tailscale obre una pàgina on has d'aprovar el Funnel i
+  # es queda esperant. Per això: --yes (sense preguntes), la sortida es veu en
+  # pantalla i hi ha un límit de temps, perquè mai no sembli que s'ha penjat.
+  FLOG=/tmp/fotos-sala-funnel.txt
+  FTIME=${FOTOS_FUNNEL_TIMEOUT:-60}
+  funnel_try() {
+    set +e
+    timeout "$FTIME" tailscale funnel --bg "$@" 8098 </dev/null 2>&1 | tee "$FLOG"
+    local rc=${PIPESTATUS[0]}
+    set -e
+    return $rc
+  }
+  if funnel_try --yes; then
     FUNNEL_OK=1
     say "     obert"
-  else
-    say "     no s'ha pogut obrir. El Tailscale diu:"
-    sed 's/^/       /' /tmp/fotos-sala-funnel.txt || true
-    say ""
-    say "     Solució habitual: el Funnel ha d'estar activat al teu tailnet."
-    say "     Obre l'enllaç que surti aquí dalt al navegador, clica Enable,"
-    say "     i torna a passar aquest guió (no es perd res)."
+  elif grep -qi 'unknown flag\|not defined\|invalid flag' "$FLOG"; then
+    say "     (aquesta versió del Tailscale no coneix --yes; ho provo sense)"
+    if funnel_try; then
+      FUNNEL_OK=1
+      say "     obert"
+    fi
   fi
-  rm -f /tmp/fotos-sala-funnel.txt
+  if [ "$FUNNEL_OK" != 1 ]; then
+    URL=$(grep -o 'https://[^ )"]*' "$FLOG" | grep -i 'login.tailscale.com\|f/funnel' | head -1)
+    say ""
+    if [ -n "$URL" ]; then
+      say "     El Tailscale demana que aprovis el Funnel. Obre aquest enllaç"
+      say "     (al mòbil mateix ja va bé) i clica Enable:"
+      say ""
+      say "       $URL"
+      say ""
+    else
+      say "     El Tailscale diu:"
+      sed 's/^/       /' "$FLOG" || true
+      say ""
+    fi
+    say "     Després torna a passar aquest guió: no es perd res, el codi secret"
+    say "     i el servei ja estan fets."
+    say ""
+    say "     Si vols comprovar-ho a mà:  sudo tailscale funnel status"
+  fi
 fi
 
 # --- resum ------------------------------------------------------------------
