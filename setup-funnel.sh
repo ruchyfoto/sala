@@ -36,7 +36,7 @@ say ""
 say "1/5  Baixant el servidor..."
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-if ! curl -fsSL "$RAW/fotos-sala.py" -o "$tmp" </dev/null; then
+if ! curl -fsSL "$RAW/fotos-sala.py?ts=$(date +%s)" -o "$tmp" </dev/null; then
   die "no s'ha pogut baixar el servidor. Comprova que hi hagi internet i torna-ho a provar."
 fi
 head -c 40 "$tmp" | grep -q 'python3' || die "el fitxer baixat no sembla el servidor (potser la pàgina del repo ha canviat)."
@@ -80,7 +80,7 @@ say ""
 say "4/5  Servei..."
 install -d -m 755 "$UNIT_DIR"
 if [ ! -f "$UNIT_DIR/$SERVICE.service" ]; then
-  if curl -fsSL "$RAW/fotos-sala.service" -o "$tmp.unit" </dev/null 2>/dev/null && grep -q 'fotos-sala.py' "$tmp.unit"; then
+  if curl -fsSL "$RAW/fotos-sala.service?ts=$(date +%s)" -o "$tmp.unit" </dev/null 2>/dev/null && grep -q 'fotos-sala.py' "$tmp.unit"; then
     sed "s/^User=.*/User=$RUN_USER/" "$tmp.unit" > "$UNIT_DIR/$SERVICE.service"
     rm -f "$tmp.unit"
   else
