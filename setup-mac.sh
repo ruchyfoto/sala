@@ -118,6 +118,8 @@ say "     $ROOT/{fotos-familia,per-editar}"
 # --- 4. copiar les fotos de la família --------------------------------------
 say ""
 say "4/7  Copiant del servidor antic (fotos de la família i la carpeta Divermax)..."
+say "     (si hi ha vídeos grans, això pot trigar una hora: no premis Ctrl+C," 
+say "      es pot aturar i tornar a començar quan vulguis, no duplica res)"
 if [ "${FOTOS_SKIP_COPY:-0}" = 1 ]; then
   say "     (saltat: FOTOS_SKIP_COPY=1)"
 else
@@ -265,6 +267,16 @@ if [ -z "$TS" ]; then
   say "     Instal·la'l des de https://tailscale.com/download/mac i torna a passar la mateixa línia."
   say "     (mentrestant el servidor ja funciona dins del Mac)"
   exit 0
+fi
+
+if ! "$TS" status </dev/null >/dev/null 2>&1; then
+  say ""
+  say "     El Tailscale no respon en aquest Mac."
+  say "     Si el vas instal·lar des de l'App Store, obre l'aplicació Tailscale"
+  say "     (Aplicacions > Tailscale) i mira que digui Connectat; després torna"
+  say "     a passar aquesta mateixa línia. Sense el Tailscale obert, el Mac"
+  say "     desapareix d'internet encara que el servidor de fotos funcioni."
+  say ""
 fi
 
 say "     posant el nom 'servidor' a aquest Mac..."
