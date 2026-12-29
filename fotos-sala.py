@@ -206,7 +206,7 @@ JS_COMMON = """
   }
 
   function handle(files) {
-    var arr = Array.prototype.slice.call(files || []).filter(ACCEPT);
+    var arr = Array.prototype.slice.call(files || []).filter(function (f) { return ACCEPT; });
     if (!arr.length) return;
     done.hidden = true;
     total += arr.length;
