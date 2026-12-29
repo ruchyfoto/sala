@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
-"""Servidor de fotos de la Sala.
+"""Servidor de la Sala: fotos per a la pantalla + pàgines de pujada.
 
-Fa dues feines, en dos ports diferents:
+Tres feines, en dos ports:
   - Port de fotos (8099, xarxa local): /list?dir=CARPETA torna la llista
     d'imatges en JSON i la resta de camins serveixen els fitxers. És el que
-    llegeix la pantalla de la sala.
-  - Port de pujada (8098, només localhost): la pàgina /puja/<token> perquè la
-    família pugui enviar fotos des del mòbil. Aquest és el que s'exposa a
-    internet amb Tailscale Funnel; la llista de fotos no s'hi exposa mai.
+    llegeix la pantalla de la sala. No s'exposa mai a internet.
+  - Port de pujada (8098, només 127.0.0.1, publicat amb Tailscale Funnel):
+      /puja/<token>        pàgina per enviar FOTOS (van a fotos-familia)
+      /puja-video/<token>  pàgina per enviar VÍDEOS (van a per-editar)
 
-El token es llegeix de /usr/local/etc/fotos-sala.token (es pot canviar amb la
-variable FOTOS_TOKEN_FILE). Si el fitxer no existeix, la pàgina de pujada no
-respon: així, si algú esborra el token, no queda res obert.
+El token es llegeix de /usr/local/etc/fotos-sala.token (variable
+FOTOS_TOKEN_FILE). Si el fitxer no existeix, les pàgines no responen: si algú
+esborra el token, no queda res obert.
 """
-import html
 import http.server
 import json
 import os
-import re
 import secrets
 import threading
 import time
@@ -28,13 +26,14 @@ PORT_PHOTOS = int(os.environ.get("FOTOS_PORT", "8099"))
 PORT_UPLOAD = int(os.environ.get("FOTOS_UPLOAD_PORT", "8098"))
 TOKEN_FILE = os.environ.get("FOTOS_TOKEN_FILE", "/usr/local/etc/fotos-sala.token")
 REVIEW_FLAG = os.environ.get("FOTOS_REVIEW_FLAG", "/usr/local/etc/fotos-sala.review")
-DEST_MAIN = os.environ.get("FOTOS_DEST", "fotos-familia")
+DEST_PHOTOS = os.environ.get("FOTOS_DEST", "fotos-familia")
 DEST_REVIEW = os.environ.get("FOTOS_DEST_REVIEW", "fotos-per-revisar")
+DEST_VIDEO = os.environ.get("FOTOS_DEST_VIDEO", "per-editar")
 
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp", ".heic")
-MAX_FILE = 25 * 1024 * 1024
-MAX_MINUTE = 40
-MAX_HOUR = 400
+MAX_PHOTO = 25 * 1024 * 1024          # 25 MB per foto
+MAX_VIDEO = 2048 * 1024 * 1024        # 2 GB per vídeo
+CHUNK = 1024 * 1024
 
 
 def log(msg):
@@ -104,153 +103,182 @@ class PhotoHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-# --------------------------------------------------------------- pujada (8098)
+# ------------------------------------------------------------------- pàgines
 
-PAGE = """<!doctype html>
-<html lang="ca">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0b0d10">
-<title>Fotos per a la sala</title>
-<style>
-  *{{box-sizing:border-box}}
-  html,body{{margin:0;padding:0;background:#0b0d10;color:#fff;
-    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}}
-  main{{max-width:560px;margin:0 auto;padding:28px 20px calc(40px + env(safe-area-inset-bottom))}}
-  h1{{font-size:28px;font-weight:600;letter-spacing:-.02em;margin:6px 0 10px}}
-  .lead{{color:rgba(255,255,255,.66);font-size:16px;line-height:1.5;margin:0 0 24px}}
-  .pick{{display:block;text-align:center;background:#fff;color:#0a0a0a;font-weight:600;
-    font-size:18px;padding:18px;border-radius:16px;cursor:pointer;user-select:none}}
-  .pick:active{{transform:scale(.99)}}
-  .drop{{margin-top:14px;border:1.5px dashed rgba(255,255,255,.22);border-radius:16px;
-    padding:18px;text-align:center;color:rgba(255,255,255,.5);font-size:15px}}
-  .drop.over{{border-color:#4ade80;color:#4ade80}}
-  ul{{list-style:none;padding:0;margin:22px 0 0}}
-  li{{background:rgba(255,255,255,.06);border-radius:14px;padding:12px 14px;margin-bottom:10px}}
-  .row{{display:flex;align-items:center;gap:10px}}
-  .nm{{flex:1 1 auto;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
-  .st{{font-size:13px;color:rgba(255,255,255,.55);white-space:nowrap}}
-  .bar{{height:4px;background:rgba(255,255,255,.12);border-radius:99px;margin-top:9px;overflow:hidden}}
-  .bar i{{display:block;height:100%;width:0;background:#4ade80;transition:width .2s ease}}
-  li.err .bar i{{background:#f87171}}
-  li.err .st{{color:#fca5a5}}
-  .done{{margin-top:22px;background:rgba(74,222,128,.12);border:1px solid rgba(74,222,128,.3);
-    color:#bbf7d0;border-radius:16px;padding:16px;text-align:center;font-size:17px}}
-  .done small{{display:block;color:rgba(255,255,255,.6);font-size:14px;margin-top:6px}}
-  .note{{margin-top:26px;color:rgba(255,255,255,.38);font-size:13px;line-height:1.6}}
-  .again{{margin-top:18px;display:none;text-align:center;color:rgba(255,255,255,.7);font-size:15px}}
-</style>
-</head>
-<body>
-<main>
-  <h1>Fotos per a la sala</h1>
-  <p class="lead">Tria les fotos que vols que surtin a la pantalla de casa. Pots triar-ne diverses alhora.</p>
+CSS = """
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:#0b0d10;color:#fff;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  main{max-width:560px;margin:0 auto;padding:28px 20px calc(40px + env(safe-area-inset-bottom))}
+  h1{font-size:28px;font-weight:600;letter-spacing:-.02em;margin:6px 0 10px}
+  .lead{color:rgba(255,255,255,.66);font-size:16px;line-height:1.5;margin:0 0 24px}
+  .pick{display:block;text-align:center;background:#fff;color:#0a0a0a;font-weight:600;
+    font-size:18px;padding:18px;border-radius:16px;cursor:pointer;user-select:none}
+  .pick:active{transform:scale(.99)}
+  .drop{margin-top:14px;border:1.5px dashed rgba(255,255,255,.22);border-radius:16px;
+    padding:18px;text-align:center;color:rgba(255,255,255,.5);font-size:15px}
+  .drop.over{border-color:#4ade80;color:#4ade80}
+  ul{list-style:none;padding:0;margin:22px 0 0}
+  li{background:rgba(255,255,255,.06);border-radius:14px;padding:12px 14px;margin-bottom:10px}
+  .row{display:flex;align-items:center;gap:10px}
+  .nm{flex:1 1 auto;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .st{font-size:13px;color:rgba(255,255,255,.55);white-space:nowrap}
+  .bar{height:4px;background:rgba(255,255,255,.12);border-radius:99px;margin-top:9px;overflow:hidden}
+  .bar i{display:block;height:100%;width:0;background:#4ade80;transition:width .2s ease}
+  li.err .bar i{background:#f87171}
+  li.err .st{color:#fca5a5}
+  .done{margin-top:22px;background:rgba(74,222,128,.12);border:1px solid rgba(74,222,128,.3);
+    color:#bbf7d0;border-radius:16px;padding:16px;text-align:center;font-size:17px}
+  .done small{display:block;color:rgba(255,255,255,.6);font-size:14px;margin-top:6px}
+  .note{margin-top:26px;color:rgba(255,255,255,.38);font-size:13px;line-height:1.6}
+"""
 
-  <label class="pick">Tria fotos
-    <input id="file" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
-  </label>
-  <div class="drop" id="drop">O arrossega-les aquí</div>
-
-  <ul id="list"></ul>
-  <div class="done" id="done" hidden>Fet, gràcies!<small>Les fotos sortiran a la pantalla en uns minuts.</small></div>
-  <p class="note">Màxim 25 MB per foto. Si alguna no puja, torna-ho a provar.</p>
-</main>
-<script>
-(function () {{
+JS_COMMON = """
   var list = document.getElementById('list');
   var done = document.getElementById('done');
   var input = document.getElementById('file');
   var drop = document.getElementById('drop');
   var pending = 0, total = 0, okCount = 0;
 
-  function row(name) {{
+  function row(name) {
     var li = document.createElement('li');
     li.innerHTML = '<div class="row"><span class="nm"></span><span class="st">esperant</span></div>' +
                    '<div class="bar"><i></i></div>';
     li.querySelector('.nm').textContent = name;
     list.appendChild(li);
     return li;
-  }}
+  }
 
-  function send(file) {{
+  function human(b) {
+    if (b >= 1073741824) return (b / 1073741824).toFixed(1) + ' GB';
+    return Math.max(1, Math.round(b / 1048576)) + ' MB';
+  }
+
+  function send(file) {
     var li = row(file.name);
     var bar = li.querySelector('.bar i');
     var st = li.querySelector('.st');
     var xhr = new XMLHttpRequest();
     xhr.open('POST', location.pathname, true);
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-    xhr.upload.onprogress = function (e) {{
-      if (e.lengthComputable) {{
-        var p = Math.round(100 * e.loaded / e.total);
-        bar.style.width = p + '%';
-        st.textContent = p < 100 ? p + '%' : 'desant';
-      }}
-    }};
-    xhr.onload = function () {{
-      pending--; 
-      if (xhr.status >= 200 && xhr.status < 300) {{
-        bar.style.width = '100%'; st.textContent = 'feta'; okCount++;
-      }} else {{
+    xhr.upload.onprogress = function (e) {
+      if (!e.lengthComputable) return;
+      var p = Math.round(100 * e.loaded / e.total);
+      bar.style.width = p + '%';
+      st.textContent = human(e.loaded) + ' / ' + human(e.total);
+    };
+    xhr.onload = function () {
+      pending--;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        bar.style.width = '100%';
+        st.textContent = 'feta';
+        okCount++;
+      } else {
         li.classList.add('err');
         var m = '';
-        try {{ m = (JSON.parse(xhr.responseText) || {{}}).error || ''; }} catch (e) {{}}
+        try { m = (JSON.parse(xhr.responseText) || {}).error || ''; } catch (e) {}
         st.textContent = m || ('error ' + xhr.status);
-      }}
+      }
       finish();
-    }};
-    xhr.onerror = function () {{
-      pending--; li.classList.add('err'); st.textContent = 'sense connexió'; finish();
-    }};
+    };
+    xhr.onerror = function () {
+      pending--;
+      li.classList.add('err');
+      st.textContent = 'sense connexió';
+      finish();
+    };
     xhr.send(file);
-  }}
+  }
 
-  function finish() {{
+  function finish() {
     if (pending > 0) return;
     if (okCount > 0) done.hidden = false;
     if (okCount === total && total > 0) input.value = '';
-  }}
+  }
 
-  function handle(files) {{
-    var arr = Array.prototype.slice.call(files || []).filter(function (f) {{
-      return /^image\\//.test(f.type) || /\\.(jpe?g|png|webp)$/i.test(f.name);
-    }});
+  function handle(files) {
+    var arr = Array.prototype.slice.call(files || []).filter(ACCEPT);
     if (!arr.length) return;
     done.hidden = true;
     total += arr.length;
     pending += arr.length;
+    if (navigator.wakeLock && navigator.wakeLock.request) {
+      navigator.wakeLock.request('screen').catch(function () {});
+    }
     arr.forEach(send);
-  }}
+  }
 
-  input.addEventListener('change', function () {{ handle(input.files); }});
-  ['dragenter', 'dragover'].forEach(function (ev) {{
-    drop.addEventListener(ev, function (e) {{ e.preventDefault(); drop.classList.add('over'); }});
-  }});
-  ['dragleave', 'drop'].forEach(function (ev) {{
-    drop.addEventListener(ev, function (e) {{ e.preventDefault(); drop.classList.remove('over'); }});
-  }});
-  drop.addEventListener('drop', function (e) {{
+  input.addEventListener('change', function () { handle(input.files); });
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); });
+  });
+  ['dragleave', 'drop'].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove('over'); });
+  });
+  drop.addEventListener('drop', function (e) {
     if (e.dataTransfer && e.dataTransfer.files) handle(e.dataTransfer.files);
-  }});
-}})();
-</script>
-</body>
-</html>
+  });
 """
 
 
+def page(title, lead, pick_label, accept_attr, accept_js, done_line, done_small, note):
+    return ("<!doctype html>\n<html lang=\"ca\">\n<head>\n<meta charset=\"utf-8\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n"
+            "<meta name=\"theme-color\" content=\"#0b0d10\">\n"
+            "<title>" + title + "</title>\n<style>" + CSS + "</style>\n</head>\n<body>\n<main>\n"
+            "  <h1>" + title + "</h1>\n"
+            "  <p class=\"lead\">" + lead + "</p>\n\n"
+            "  <label class=\"pick\">" + pick_label + "\n"
+            "    <input id=\"file\" type=\"file\" accept=\"" + accept_attr + "\" multiple hidden>\n"
+            "  </label>\n"
+            "  <div class=\"drop\" id=\"drop\">O arrossega'ls aquí</div>\n\n"
+            "  <ul id=\"list\"></ul>\n"
+            "  <div class=\"done\" id=\"done\" hidden>" + done_line + "<small>" + done_small + "</small></div>\n"
+            "  <p class=\"note\">" + note + "</p>\n"
+            "</main>\n<script>\n(function () {\n" + JS_COMMON.replace("ACCEPT", accept_js) +
+            "})();\n</script>\n</body>\n</html>\n")
+
+
+PAGE_PHOTOS = page(
+    "Fotos per a la sala",
+    "Tria les fotos que vols que surtin a la pantalla de casa. Pots triar-ne diverses alhora.",
+    "Tria fotos",
+    "image/jpeg,image/png,image/webp",
+    "/^image\\//.test(f.type) || /\\.(jpe?g|png|webp)$/i.test(f.name)",
+    "Fet, gràcies!",
+    "Les fotos sortiran a la pantalla en uns minuts.",
+    "Màxim 25 MB per foto. Si alguna no puja, torna-ho a provar.",
+)
+
+PAGE_VIDEO = page(
+    "Vídeos per editar",
+    "Tria els vídeos que vols que editem. Poden ser grans: fins a 2 GB per vídeo. "
+    "Deixa el mòbil amb la pantalla encesa i, si pots, amb Wi-Fi.",
+    "Tria vídeos",
+    "video/mp4,video/quicktime,video/webm",
+    "/^video\\//.test(f.type) || /\\.(mp4|mov|m4v|webm)$/i.test(f.name)",
+    "Fet, gràcies!",
+    "Ja els tinc. Els revisaré i els editaré.",
+    "Màxim 2 GB per vídeo. Si un vídeo molt gran falla a mitges, torna-ho a provar amb Wi-Fi i la pantalla encesa.",
+)
+
+
+# --------------------------------------------------------------- límits i fitxers
+
 class Limiter:
-    def __init__(self):
+    def __init__(self, per_minute, per_hour):
         self.lock = threading.Lock()
         self.stamps = []
+        self.per_minute = per_minute
+        self.per_hour = per_hour
 
     def allow(self):
         now = time.time()
         with self.lock:
             self.stamps = [t for t in self.stamps if now - t < 3600]
-            if len([t for t in self.stamps if now - t < 60]) >= MAX_MINUTE:
+            if len([t for t in self.stamps if now - t < 60]) >= self.per_minute:
                 return False
-            if len(self.stamps) >= MAX_HOUR:
+            if len(self.stamps) >= self.per_hour:
                 return False
             self.stamps.append(now)
             return True
@@ -264,12 +292,12 @@ def read_token():
         return ""
 
 
-def review_on():
-    return os.path.exists(REVIEW_FLAG)
+def photos_dest():
+    name = DEST_REVIEW if os.path.exists(REVIEW_FLAG) else DEST_PHOTOS
+    return ensure_dir(name)
 
 
-def dest_dir():
-    name = DEST_REVIEW if review_on() else DEST_MAIN
+def ensure_dir(name):
     d = os.path.join(ROOT, name)
     try:
         os.makedirs(d, exist_ok=True)
@@ -288,8 +316,22 @@ def sniff_image(b):
     return None
 
 
+def sniff_video(head):
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand in (b"qt  ", b"mqt "):
+            return "mov"
+        return "mp4"
+    if head[:4] == b"\x1a\x45\xdf\xa3":          # EBML (WebM / Matroska)
+        if b"webm" in head[:64]:
+            return "webm"
+        return None
+    return None
+
+
 class UploadHandler(http.server.BaseHTTPRequestHandler):
     server_version = "SalaFotos"
+    timeout = 120          # si una pujada s'encalla 2 minuts, es talla i s'esborra el temporal
 
     def log_message(self, *a):
         pass
@@ -303,32 +345,51 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
-    def _token_ok(self):
+    def _kind(self):
+        """Retorna 'fotos', 'video' o None segons la ruta i el token."""
         tok = read_token()
         if not tok:
-            return False
-        parts = urllib.parse.urlparse(self.path).path.split("/")
-        return len(parts) >= 3 and parts[1] == "puja" and secrets.compare_digest(parts[2], tok)
+            return None
+        parts = urllib.parse.urlparse(self.path).path.strip("/").split("/")
+        if len(parts) < 2:
+            return None
+        if not secrets.compare_digest(parts[1], tok):
+            return None
+        if parts[0] == "puja":
+            return "fotos"
+        if parts[0] == "puja-video":
+            return "video"
+        return None
 
-    def do_GET(self):
-        if not self._token_ok():
-            self.send_error(404)
-            return
-        body = PAGE.format(review="").encode("utf-8")
+    def _html(self, body):
+        b = body.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(b)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(b)
+
+    def do_GET(self):
+        kind = self._kind()
+        if kind == "fotos":
+            self._html(PAGE_PHOTOS)
+        elif kind == "video":
+            self._html(PAGE_VIDEO)
+        else:
+            self.send_error(404)
 
     def do_POST(self):
-        if not self._token_ok():
+        kind = self._kind()
+        if not kind:
             self.send_error(404)
             return
-        if not self.server.limiter.allow():
-            self._json(429, {"error": "massa fotos de cop, espera una estona"})
+        video = kind == "video"
+        limit = MAX_VIDEO if video else MAX_PHOTO
+        limiter = self.server.video_limiter if video else self.server.photo_limiter
+        if not limiter.allow():
+            self._json(429, {"error": "massa pujades de cop, espera una estona"})
             return
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -337,26 +398,56 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         if n <= 0:
             self._json(400, {"error": "no ha arribat cap fitxer"})
             return
-        if n > MAX_FILE:
-            self._json(413, {"error": "la foto és massa gran (màxim 25 MB)"})
+        if n > limit:
+            self._json(413, {"error": "el fitxer és massa gran (màxim %s)" % ("2 GB" if video else "25 MB")})
             return
-        data = self.rfile.read(n)
-        ext = sniff_image(data)
-        if not ext:
-            self._json(415, {"error": "això no és una foto JPG, PNG o WebP"})
-            return
-        d = dest_dir()
-        name = "puja-%s-%s.%s" % (time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3), ext)
-        path = os.path.join(d, name)
-        tmp = path + ".part"
+
+        dest = ensure_dir(DEST_VIDEO) if video else photos_dest()
+        tmp = os.path.join(dest, ".tmp-" + secrets.token_hex(6))
+        head = b""
+        got = 0
         try:
             with open(tmp, "wb") as f:
-                f.write(data)
+                while got < n:
+                    chunk = self.rfile.read(min(CHUNK, n - got))
+                    if not chunk:
+                        break
+                    if len(head) < 64:
+                        head += chunk[:64 - len(head)]
+                    f.write(chunk)
+                    got += len(chunk)
+        except OSError as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            self._json(500, {"error": "no s'ha pogut desar (%s)" % e})
+            return
+        if got != n:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            self._json(400, {"error": "la pujada s'ha tallat a mitges, torna-ho a provar"})
+            return
+        ext = sniff_video(head) if video else sniff_image(head)
+        if not ext:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            self._json(415, {"error": "això no és un vídeo MP4/MOV/WebM" if video
+                             else "això no és una foto JPG, PNG o WebP"})
+            return
+        name = "%s-%s-%s.%s" % ("video" if video else "puja",
+                                time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3), ext)
+        path = os.path.join(dest, name)
+        try:
             os.replace(tmp, path)
         except OSError as e:
             self._json(500, {"error": "no s'ha pogut desar (%s)" % e})
             return
-        log("pujada %s (%d bytes)" % (name, len(data)))
+        log("%s %s (%d bytes)" % ("vídeo" if video else "foto", name, got))
         self._json(200, {"ok": True, "name": name})
 
 
@@ -371,17 +462,41 @@ class UploadServer(http.server.ThreadingHTTPServer):
 
     def __init__(self, addr, handler):
         super().__init__(addr, handler)
-        self.limiter = Limiter()
+        self.photo_limiter = Limiter(40, 400)
+        self.video_limiter = Limiter(10, 60)
+
+    def handle_error(self, request, client_address):
+        import sys
+        if sys.exc_info()[0] in (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return                      # el mòbil s'ha desconnectat: no cal escriure cap error
+        super().handle_error(request, client_address)
+
+
+def sweep_tmp():
+    """Esborra temporals de pujades que es van quedar a mitges fa més d'un dia."""
+    cutoff = time.time() - 86400
+    for name in (DEST_PHOTOS, DEST_REVIEW, DEST_VIDEO):
+        d = os.path.join(ROOT, name)
+        try:
+            for n in os.listdir(d):
+                if n.startswith(".tmp-"):
+                    p = os.path.join(d, n)
+                    if os.path.getmtime(p) < cutoff:
+                        os.unlink(p)
+        except OSError:
+            pass
 
 
 def main():
+    sweep_tmp()
     tok = read_token()
     if tok:
-        log("pàgina de pujada: /puja/%s" % tok)
+        log("fotos:  /puja/%s" % tok)
+        log("vídeos: /puja-video/%s" % tok)
     else:
-        log("ATENCIÓ: no hi ha token a %s; la pàgina de pujada no respondrà" % TOKEN_FILE)
+        log("ATENCIÓ: no hi ha token a %s; les pàgines de pujada no respondran" % TOKEN_FILE)
     log("fotos a http://0.0.0.0:%d (arrel %s)" % (PORT_PHOTOS, ROOT))
-    log("pujada a http://127.0.0.1:%d" % PORT_UPLOAD)
+    log("pujada a http://127.0.0.1:%d (fotos -> %s, vídeos -> %s)" % (PORT_UPLOAD, DEST_PHOTOS, DEST_VIDEO))
     photos = PhotosServer(("0.0.0.0", PORT_PHOTOS), PhotoHandler)
     upload = UploadServer(("127.0.0.1", PORT_UPLOAD), UploadHandler)
     threading.Thread(target=upload.serve_forever, daemon=True).start()
