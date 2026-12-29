@@ -59,6 +59,14 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 PY=$(command -v python3)
 
+# Les fotos de l'iPhone arriben en HEIC i el servidor les converteix a JPEG.
+# Al macOS el convertidor ja ve instal·lat (sips): no cal instal·lar res.
+if command -v sips >/dev/null 2>&1; then
+  say "     convertidor HEIC: sips (ja ve amb el macOS)"
+else
+  say "     avís: no trobo sips; les fotos HEIC de l'iPhone no es podran convertir"
+fi
+
 command -v curl >/dev/null 2>&1 || die "no trobo curl en aquest Mac."
 
 # --- 1. el programa ---------------------------------------------------------
