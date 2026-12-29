@@ -393,9 +393,21 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         if len(parts) > 2:
             name = urllib.parse.unquote("/".join(parts[2:]))
         q = urllib.parse.parse_qs(u.query)
-        folder = DL_DIRS.get((q.get("dir") or ["per-editar"])[0])
+        dkey = (q.get("dir") or ["per-editar"])[0]
+        folder = DL_DIRS.get(dkey)
         if not folder:
-            return None
+            # Qualsevol altra carpeta de primer nivell dins de l'arrel també val
+            # (per exemple "hivernacles"), amb el mateix token i sense poder-ne
+            # sortir: un sol nivell, sense punts al davant i ha d'existir.
+            if (not dkey or dkey in (".", "..") or dkey.startswith(".")
+                    or "/" in dkey or "\\" in dkey or "\x00" in dkey):
+                return None
+            cand = os.path.join(ROOT, dkey)
+            if os.path.islink(cand) or not os.path.isdir(cand):
+                return None
+            if os.path.dirname(os.path.realpath(cand)) != os.path.realpath(ROOT):
+                return None
+            folder = dkey
         return (folder, name)
 
     def _safe_file(self, folder, name):
