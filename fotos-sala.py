@@ -512,6 +512,13 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         return p
 
     def _download(self, folder, name):
+        # Una descàrrega gran pot trigar molt: si la connexió és lenta i es talla
+        # a mig camí, el client es queda amb un fitxer a mitges. Amb més marge
+        # de temps això no passa (el timeout per defecte és per a les pujades).
+        try:
+            self.connection.settimeout(1800)
+        except OSError:
+            pass
         if not self.server.download_limiter.allow():
             self._json(429, {"error": "massa baixades de cop, espera una estona"})
             return
