@@ -398,18 +398,22 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         dkey = (q.get("dir") or ["per-editar"])[0]
         folder = DL_DIRS.get(dkey)
         if not folder:
-            # Qualsevol altra carpeta de primer nivell dins de l'arrel també val
-            # (per exemple "hivernacles"), amb el mateix token i sense poder-ne
-            # sortir: un sol nivell, sense punts al davant i ha d'existir.
-            if (not dkey or dkey in (".", "..") or dkey.startswith(".")
-                    or "/" in dkey or "\\" in dkey or "\x00" in dkey):
+            # Qualsevol carpeta dins de l'arrel també val, amb el mateix token i
+            # sense poder-ne sortir: fins a 4 nivells, cap segment amb punts al
+            # davant, sense enllaços simbòlics i amb la ruta real dins de ROOT.
+            segs = [x for x in dkey.split("/") if x]
+            if not segs or len(segs) > 4:
                 return None
-            cand = os.path.join(ROOT, dkey)
+            for x in segs:
+                if x in (".", "..") or x.startswith(".") or "\\" in x or "\x00" in x:
+                    return None
+            cand = os.path.join(ROOT, *segs)
             if os.path.islink(cand) or not os.path.isdir(cand):
                 return None
-            if os.path.dirname(os.path.realpath(cand)) != os.path.realpath(ROOT):
+            real = os.path.realpath(cand)
+            if real != os.path.realpath(ROOT) and not real.startswith(os.path.realpath(ROOT) + os.sep):
                 return None
-            folder = dkey
+            folder = "/".join(segs)
         return (folder, name)
 
     def _safe_file(self, folder, name):
@@ -458,9 +462,18 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             except OSError as e:
                 self._json(500, {"error": "no s'ha pogut llegir la carpeta (%s)" % e})
                 return
+            subs = []
+            try:
+                for n in sorted(os.listdir(d)):
+                    p2 = os.path.join(d, n)
+                    if n.startswith(".") or os.path.islink(p2) or not os.path.isdir(p2):
+                        continue
+                    subs.append(n)
+            except OSError:
+                pass
             self._json(200, {"dir": folder, "count": len(files),
                              "total_bytes": sum(f["bytes"] for f in files),
-                             "files": files})
+                             "files": files, "folders": subs})
             return
 
         p = self._safe_file(folder, name)
