@@ -143,23 +143,33 @@ def copiar(base, tok, folder, dest, files):
             continue
         url = (base + "/baixa/" + tok + "/" + urllib.parse.quote(name)
                + "?dir=" + urllib.parse.quote(folder))
-        try:
-            with urllib.request.urlopen(url, timeout=900) as r:
-                with open(out + ".part", "wb") as fh:
-                    while True:
-                        b = r.read(1024 * 256)
-                        if not b:
-                            break
-                        fh.write(b)
-            os.replace(out + ".part", out)
-            nous += 1
-            print("       baixat %s/%s (%d bytes)" % (folder, name, os.path.getsize(out)))
-        except Exception as e:
-            print("       no s'ha pogut baixar %s/%s (%s)" % (folder, name, e))
+        esperat = f.get("bytes") or 0
+        fet = False
+        for intent in (1, 2):          # si arriba a mitges, es torna a provar un cop
             try:
-                os.unlink(out + ".part")
-            except OSError:
-                pass
+                with urllib.request.urlopen(url, timeout=1800) as r:
+                    with open(out + ".part", "wb") as fh:
+                        while True:
+                            b = r.read(1024 * 256)
+                            if not b:
+                                break
+                            fh.write(b)
+                rebut = os.path.getsize(out + ".part")
+                if esperat and rebut != esperat:
+                    raise IOError("han arribat %d de %d bytes" % (rebut, esperat))
+                os.replace(out + ".part", out)
+                nous += 1
+                print("       baixat %s/%s (%d bytes)" % (folder, name, os.path.getsize(out)))
+                fet = True
+                break
+            except Exception as e:
+                print("       intent %d: no s'ha pogut baixar %s/%s (%s)" % (intent, folder, name, e))
+                try:
+                    os.unlink(out + ".part")
+                except OSError:
+                    pass
+        if not fet:
+            print("       ATENCIÓ: %s/%s ha quedat pendent" % (folder, name))
     if nous or ja:
         print("       %s: %d nous, %d ja hi eren" % (folder, nous, ja))
     return nous
