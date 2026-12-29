@@ -83,9 +83,18 @@ elif [ -n "${FOTOS_TOKEN:-}" ]; then
   chmod 600 "$TOKEN_FILE"
   say "     agafat del que m'has passat (els enllaços segueixen sent els mateixos)"
 else
-  head -c 18 /dev/urandom | base64 | tr -d '=+/' > "$TOKEN_FILE"
-  chmod 600 "$TOKEN_FILE"
-  say "     n'he creat un de nou (els enllaços canvien; en parlem al final)"
+  # No creem un token nou sense voler: si en generéssim un, tots els enllaços
+  # que la família i l'amiga ja tenen deixarien de funcionar de cop.
+  say ""
+  say "Falta el codi secret (el token) a la línia que has passat."
+  say "No en genero cap de nou, perquè els enllaços que ja tens deixarien de funcionar."
+  say ""
+  say "Torna a passar la línia amb el codi, així:"
+  say ""
+  say "  curl -fsSL $RAW/setup-mac.sh | FOTOS_TOKEN=EL_TEU_CODI bash"
+  say ""
+  say "(el codi és el que surt als enllaços que ja tens, després de /puja/)"
+  exit 1
 fi
 TOKEN=$(tr -d '[:space:]' < "$TOKEN_FILE")
 [ -n "$TOKEN" ] || die "el codi secret ha quedat buit ($TOKEN_FILE). Esborra'l i torna-ho a passar."
