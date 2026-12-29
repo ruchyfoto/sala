@@ -31,6 +31,26 @@ say "  -------------------"
 command -v curl >/dev/null 2>&1 || die "no trobo curl en aquest ordinador."
 command -v python3 >/dev/null 2>&1 || die "no trobo python3. Instal·la'l amb: sudo apt install -y python3"
 
+# Les fotos de l'iPhone arriben en HEIC i el servidor les converteix a JPEG.
+# Ens assegurem que hi hagi almenys un conversor (es pot repetir sense por).
+if command -v heif-convert >/dev/null 2>&1 || command -v magick >/dev/null 2>&1 \
+   || command -v convert >/dev/null 2>&1; then
+  :
+elif command -v apt-get >/dev/null 2>&1; then
+  say "     instal·lant el convertidor de fotos HEIC..."
+  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y libheif-examples </dev/null >/tmp/sala-apt.log 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq </dev/null >>/tmp/sala-apt.log 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y libheif-examples </dev/null >>/tmp/sala-apt.log 2>&1 || true
+  fi
+  if command -v heif-convert >/dev/null 2>&1; then
+    say "     convertidor HEIC instal·lat (heif-convert)"
+  else
+    say "     avís: no s'ha pogut instal·lar el convertidor HEIC."
+    say "     Les fotos de l'iPhone no es podran convertir. Es pot provar a mà:"
+    say "       sudo apt install libheif-examples"
+  fi
+fi
+
 # --- 1. el programa ---------------------------------------------------------
 say ""
 say "1/5  Baixant el servidor..."
