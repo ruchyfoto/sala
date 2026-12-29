@@ -10,6 +10,7 @@ Tres feines, en dos ports:
       /puja-video/<token>  pàgina per enviar VÍDEOS (van a per-editar)
       /baixa/<token>       llista en JSON del que hi ha a per-editar
       /baixa/<token>/<nom> baixa un fitxer (per-editar per defecte; ?dir= per triar)
+      DELETE /baixa/<token>/<nom>  esborra un fitxer (només de per-editar)
 
 El token es llegeix de /usr/local/etc/fotos-sala.token (variable
 FOTOS_TOKEN_FILE). Si el fitxer no existeix, les pàgines no responen: si algú
@@ -494,6 +495,33 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 return
             log("baixada %s/%s (%d bytes)" % (folder, name, length))
 
+    def do_DELETE(self):
+        dl = self._download_parts()
+        if dl is None:
+            self.send_error(404)
+            return
+        folder, name = dl
+        if folder != DEST_VIDEO:
+            self._json(403, {"error": "només es poden esborrar fitxers de per-editar"})
+            return
+        if not self.server.download_limiter.allow():
+            self._json(429, {"error": "massa operacions de cop, espera una estona"})
+            return
+        if not name:
+            self._json(400, {"error": "digues quin fitxer vols esborrar"})
+            return
+        p = self._safe_file(folder, name)
+        if not p:
+            self.send_error(404)
+            return
+        try:
+            os.unlink(p)
+        except OSError as e:
+            self._json(500, {"error": "no s'ha pogut esborrar (%s)" % e})
+            return
+        log("esborrat %s/%s" % (folder, name))
+        self._json(200, {"ok": True, "deleted": name})
+
     def do_HEAD(self):
         dl = self._download_parts()
         if dl is not None:
@@ -629,6 +657,7 @@ def main():
         log("fotos:  /puja/%s" % tok)
         log("vídeos: /puja-video/%s" % tok)
         log("baixa:  /baixa/%s  (llista) i /baixa/%s/<nom>  (?dir=fotos-familia)" % (tok, tok))
+        log("esborrar: DELETE /baixa/%s/<nom>  (només per-editar)" % tok)
     else:
         log("ATENCIÓ: no hi ha token a %s; les pàgines de pujada no respondran" % TOKEN_FILE)
     log("fotos a http://0.0.0.0:%d (arrel %s)" % (PORT_PHOTOS, ROOT))
