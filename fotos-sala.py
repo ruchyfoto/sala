@@ -20,6 +20,8 @@ import http.server
 import json
 import os
 import secrets
+import shutil
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -248,13 +250,13 @@ def page(title, lead, pick_label, accept_attr, accept_js, done_line, done_small,
 
 PAGE_PHOTOS = page(
     "Fotos per a la sala",
-    "Tria les fotos que vols que surtin a la pantalla de casa. Pots triar-ne diverses alhora.",
+    "Tria les fotos que vols que surtin a la pantalla de casa. Pots triar-ne diverses alhora, també les HEIC de l'iPhone.",
     "Tria fotos",
-    "image/jpeg,image/png,image/webp",
-    "/^image\\//.test(f.type) || /\\.(jpe?g|png|webp)$/i.test(f.name)",
+    "image/jpeg,image/png,image/webp,image/heic,image/heif",
+    "/^image\\//.test(f.type) || /\\.(jpe?g|png|webp|heic|heif)$/i.test(f.name)",
     "Fet, gràcies!",
     "Les fotos sortiran a la pantalla en uns minuts.",
-    "Màxim 25 MB per foto. Si alguna no puja, torna-ho a provar.",
+    "Màxim 25 MB per foto. Les fotos HEIC de l'iPhone les convertim nosaltres.",
 )
 
 PAGE_VIDEO = page(
@@ -313,6 +315,10 @@ def ensure_dir(name):
     return d
 
 
+HEIC_BRANDS = (b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx",
+               b"hevm", b"hevs", b"mif1", b"msf1")
+
+
 def sniff_image(b):
     if b[:3] == b"\xff\xd8\xff":
         return "jpg"
@@ -320,12 +326,16 @@ def sniff_image(b):
         return "png"
     if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
         return "webp"
+    if len(b) >= 12 and b[4:8] == b"ftyp" and b[8:12] in HEIC_BRANDS:
+        return "heic"
     return None
 
 
 def sniff_video(head):
     if len(head) >= 12 and head[4:8] == b"ftyp":
         brand = head[8:12]
+        if brand in HEIC_BRANDS:          # una foto HEIC no és cap vídeo
+            return None
         if brand in (b"qt  ", b"mqt "):
             return "mov"
         return "mp4"
@@ -334,6 +344,75 @@ def sniff_video(head):
             return "webm"
         return None
     return None
+
+
+def heic_chain():
+    """Conversors HEIC -> JPEG disponibles, en ordre de preferència."""
+    chain = []
+    for c in ("magick", "sips", "heif-convert", "convert"):
+        if shutil.which(c):
+            chain.append(c)
+    try:                                  # últim recurs: Pillow amb pillow-heif
+        import PIL  # noqa: F401
+        import pillow_heif  # noqa: F401
+        chain.append("python3-pillow")
+    except Exception:
+        pass
+    return chain
+
+
+HEIC_CHAIN = heic_chain()
+
+
+def _heic_args(conv, src, dst):
+    if conv == "magick":
+        return ["magick", src, "-auto-orient", "-quality", "92", dst]
+    if conv == "convert":
+        return ["convert", src, "-auto-orient", "-quality", "92", dst]
+    if conv == "sips":
+        return ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "92", src, "--out", dst]
+    if conv == "heif-convert":
+        return ["heif-convert", "-q", "92", src, dst]
+    code = ("import sys\n"
+            "import pillow_heif\n"
+            "from PIL import Image, ImageOps\n"
+            "pillow_heif.register_heif_opener()\n"
+            "im = Image.open(sys.argv[1])\n"
+            "im = ImageOps.exif_transpose(im).convert('RGB')\n"
+            "im.save(sys.argv[2], 'JPEG', quality=92, optimize=True)\n")
+    return ["python3", "-c", code, src, dst]
+
+
+def convert_heic(src, dst):
+    """Converteix src (HEIC) a dst (JPEG) provant els conversors disponibles.
+
+    No n'hi ha prou que un conversor existeixi: l'ImageMagick, per exemple, hi
+    és però pot no saber llegir HEIC si li falta la peça de libheif. Per això es
+    proven un darrere l'altre i es queda el primer que funcioni.
+    """
+    global HEIC_CHAIN
+    for conv in list(HEIC_CHAIN):
+        try:
+            os.unlink(dst)
+        except OSError:
+            pass
+        try:
+            subprocess.run(_heic_args(conv, src, dst), check=True, timeout=120,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            log("conversor %s no ha pogut amb el HEIC: %s" % (conv, e))
+            continue
+        try:
+            with open(dst, "rb") as f:
+                head = f.read(3)
+            if head == b"\xff\xd8\xff" and os.path.getsize(dst) > 1024:
+                if HEIC_CHAIN[0] != conv:      # la propera vegada, directe al bo
+                    HEIC_CHAIN = [conv] + [c for c in HEIC_CHAIN if c != conv]
+                return True
+        except OSError:
+            pass
+        log("conversor %s ha donat un fitxer que no és JPEG" % conv)
+    return False
 
 
 class UploadHandler(http.server.BaseHTTPRequestHandler):
@@ -637,8 +716,27 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
             self._json(415, {"error": "això no és un vídeo MP4/MOV/WebM" if video
-                             else "això no és una foto JPG, PNG o WebP"})
+                             else "això no és una foto JPG, PNG o WebP (ni un HEIC)"})
             return
+        if ext == "heic":
+            # Les fotos de l'iPhone arriben en HEIC i el navegador de la sala no
+            # les sap ensenyar: es converteixen a JPEG abans de desar-les.
+            jpg = tmp + ".jpg"
+            if not convert_heic(tmp, jpg):
+                for f in (tmp, jpg):
+                    try:
+                        os.unlink(f)
+                    except OSError:
+                        pass
+                self._json(415, {"error": "no s'ha pogut convertir aquesta foto HEIC"})
+                return
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            tmp = jpg
+            ext = "jpg"
+            log("HEIC convertit a JPEG (%d bytes)" % os.path.getsize(tmp))
         name = "%s-%s-%s.%s" % ("video" if video else "puja",
                                 time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3), ext)
         path = os.path.join(dest, name)
@@ -696,6 +794,7 @@ def main():
         log("vídeos: /puja-video/%s" % tok)
         log("baixa:  /baixa/%s  (llista) i /baixa/%s/<nom>  (?dir=fotos-familia)" % (tok, tok))
         log("esborrar: DELETE /baixa/%s/<nom>  (només per-editar)" % tok)
+        log("HEIC: conversors %s" % (", ".join(HEIC_CHAIN) or "CAP (les fotos HEIC no es podran pujar)"))
     else:
         log("ATENCIÓ: no hi ha token a %s; les pàgines de pujada no respondran" % TOKEN_FILE)
     log("fotos a http://0.0.0.0:%d (arrel %s)" % (PORT_PHOTOS, ROOT))
