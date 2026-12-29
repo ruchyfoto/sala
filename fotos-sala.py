@@ -618,8 +618,16 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
             return
         folder, name = dl
-        if folder != DEST_VIDEO:
-            self._json(403, {"error": "només es poden esborrar fitxers de per-editar"})
+        # Es pot esborrar sempre de per-editar (els videos que ja he editat) i,
+        # de les carpetes de fotos, nomes el que ha pujat la mateixa pagina de
+        # pujada (noms que comencen per "puja-"): aixi mai no s'esborra una foto
+        # original de la familia.
+        if folder == DEST_VIDEO:
+            pass
+        elif folder in (DEST_PHOTOS, DEST_REVIEW) and name and name.startswith("puja-"):
+            pass
+        else:
+            self._json(403, {"error": "aquesta foto no es pot esborrar des d'aqui"})
             return
         if not self.server.download_limiter.allow():
             self._json(429, {"error": "massa operacions de cop, espera una estona"})
