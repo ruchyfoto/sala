@@ -393,6 +393,8 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         if len(parts) > 2:
             name = urllib.parse.unquote("/".join(parts[2:]))
         q = urllib.parse.parse_qs(u.query)
+        if q.get("dirs"):
+            return ("*dirs*", None)
         dkey = (q.get("dir") or ["per-editar"])[0]
         folder = DL_DIRS.get(dkey)
         if not folder:
@@ -429,6 +431,17 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
     def _download(self, folder, name):
         if not self.server.download_limiter.allow():
             self._json(429, {"error": "massa baixades de cop, espera una estona"})
+            return
+        if folder == "*dirs*":
+            # ?dirs=1: quines carpetes hi ha a l'arrel (per saber què es pot demanar)
+            try:
+                noms = sorted(n for n in os.listdir(ROOT)
+                              if not n.startswith(".") and os.path.isdir(os.path.join(ROOT, n))
+                              and not os.path.islink(os.path.join(ROOT, n)))
+            except OSError as e:
+                self._json(500, {"error": "no s'ha pogut llegir l'arrel (%s)" % e})
+                return
+            self._json(200, {"root": ROOT, "folders": noms})
             return
         d = ensure_dir(folder)
         if name is None:
