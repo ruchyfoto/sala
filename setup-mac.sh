@@ -67,7 +67,7 @@ say "1/7  Baixant el servidor..."
 mkdir -p "$APP_DIR"
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL "$RAW/fotos-sala.py" -o "$tmp" </dev/null \
+curl -fsSL "$RAW/fotos-sala.py?ts=$(date +%s)" -o "$tmp" </dev/null \
   || die "no s'ha pogut baixar el servidor. Comprova que hi hagi internet i torna-ho a provar."
 head -c 40 "$tmp" | grep -q 'python3' || die "el fitxer baixat no sembla el servidor."
 install -m 755 "$tmp" "$BIN"
