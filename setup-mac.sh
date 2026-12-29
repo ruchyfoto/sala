@@ -117,6 +117,12 @@ else
 import json, os, sys, urllib.parse, urllib.request
 
 
+def llistat(base, tok, folder):
+    url = base + "/baixa/" + tok + "?dir=" + urllib.parse.quote(folder)
+    with urllib.request.urlopen(url, timeout=30) as r:
+        return json.load(r)
+
+
 def copiar(base, tok, folder, dest, files):
     nous = ja = 0
     for f in files:
@@ -130,7 +136,7 @@ def copiar(base, tok, folder, dest, files):
         url = (base + "/baixa/" + tok + "/" + urllib.parse.quote(name)
                + "?dir=" + urllib.parse.quote(folder))
         try:
-            with urllib.request.urlopen(url, timeout=600) as r:
+            with urllib.request.urlopen(url, timeout=900) as r:
                 with open(out + ".part", "wb") as fh:
                     while True:
                         b = r.read(1024 * 256)
@@ -139,15 +145,36 @@ def copiar(base, tok, folder, dest, files):
                         fh.write(b)
             os.replace(out + ".part", out)
             nous += 1
-            print("       baixat %s (%d bytes)" % (name, os.path.getsize(out)))
+            print("       baixat %s/%s (%d bytes)" % (folder, name, os.path.getsize(out)))
         except Exception as e:
-            print("       no s'ha pogut baixar %s (%s)" % (name, e))
+            print("       no s'ha pogut baixar %s/%s (%s)" % (folder, name, e))
             try:
                 os.unlink(out + ".part")
             except OSError:
                 pass
-    print("       %s: %d nous, %d ja hi eren" % (folder, nous, ja))
+    if nous or ja:
+        print("       %s: %d nous, %d ja hi eren" % (folder, nous, ja))
     return nous
+
+
+def arbre(base, tok, folder, dest, nivell=0):
+    """Baixa els fitxers de la carpeta i, si en té, també les seves subcarpetes."""
+    total = 0
+    try:
+        data = llistat(base, tok, folder)
+    except Exception as e:
+        print("     %s: no hi és al servidor antic o encara no s'hi pot entrar (%s)" % (folder, e))
+        return 0
+    files = data.get("files") or []
+    subs = data.get("folders") or []
+    print("     %s: %d fitxers, %d subcarpetes" % (folder, len(files), len(subs)))
+    total += copiar(base, tok, folder, dest, files)
+    if nivell < 3:
+        for sub in subs:
+            nou_dest = os.path.join(dest, sub)
+            os.makedirs(nou_dest, exist_ok=True)
+            total += arbre(base, tok, folder + "/" + sub, nou_dest, nivell + 1)
+    return total
 
 
 base, tok, root = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -155,15 +182,7 @@ total = 0
 for folder in sys.argv[4:]:
     dest = os.path.join(root, folder)
     os.makedirs(dest, exist_ok=True)
-    try:
-        with urllib.request.urlopen(base + "/baixa/" + tok + "?dir=" + urllib.parse.quote(folder), timeout=30) as r:
-            data = json.load(r)
-    except Exception as e:
-        print("     %s: no hi és al servidor antic o encara no s'hi pot entrar (%s)" % (folder, e))
-        continue
-    files = data.get("files") or []
-    print("     %s: %d fitxers" % (folder, len(files)))
-    total += copiar(base, tok, folder, dest, files)
+    total += arbre(base, tok, folder, dest)
 print("     total: %d fitxers nous" % total)
 PYCOPY
 fi
