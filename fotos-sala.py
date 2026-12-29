@@ -8,6 +8,8 @@ Tres feines, en dos ports:
   - Port de pujada (8098, només 127.0.0.1, publicat amb Tailscale Funnel):
       /puja/<token>        pàgina per enviar FOTOS (van a fotos-familia)
       /puja-video/<token>  pàgina per enviar VÍDEOS (van a per-editar)
+      /baixa/<token>       llista en JSON del que hi ha a per-editar
+      /baixa/<token>/<nom> baixa un fitxer (per-editar per defecte; ?dir= per triar)
 
 El token es llegeix de /usr/local/etc/fotos-sala.token (variable
 FOTOS_TOKEN_FILE). Si el fitxer no existeix, les pàgines no responen: si algú
@@ -29,6 +31,10 @@ REVIEW_FLAG = os.environ.get("FOTOS_REVIEW_FLAG", "/usr/local/etc/fotos-sala.rev
 DEST_PHOTOS = os.environ.get("FOTOS_DEST", "fotos-familia")
 DEST_REVIEW = os.environ.get("FOTOS_DEST_REVIEW", "fotos-per-revisar")
 DEST_VIDEO = os.environ.get("FOTOS_DEST_VIDEO", "per-editar")
+
+DL_DIRS = {"per-editar": DEST_VIDEO, "videos": DEST_VIDEO, "video": DEST_VIDEO,
+           "fotos-familia": DEST_PHOTOS, "fotos": DEST_PHOTOS,
+           "fotos-per-revisar": DEST_REVIEW, "revisar": DEST_REVIEW}
 
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp", ".heic")
 MAX_PHOTO = 25 * 1024 * 1024          # 25 MB per foto
@@ -371,7 +377,135 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def _download_parts(self):
+        """Si la ruta és /baixa/<token>[/<nom>] amb token bo, torna (carpeta, nom o None)."""
+        tok = read_token()
+        if not tok:
+            return None
+        u = urllib.parse.urlparse(self.path)
+        parts = [p for p in u.path.strip("/").split("/") if p]
+        if len(parts) < 2 or parts[0] != "baixa":
+            return None
+        if not secrets.compare_digest(parts[1], tok):
+            return None
+        name = None
+        if len(parts) > 2:
+            name = urllib.parse.unquote("/".join(parts[2:]))
+        q = urllib.parse.parse_qs(u.query)
+        folder = DL_DIRS.get((q.get("dir") or ["per-editar"])[0])
+        if not folder:
+            return None
+        return (folder, name)
+
+    def _safe_file(self, folder, name):
+        """Fitxer de dins la carpeta, o None si el nom intenta sortir-ne."""
+        if not name or name in (".", "..") or name.startswith("."):
+            return None
+        if "/" in name or "\\" in name or "\x00" in name:
+            return None
+        d = ensure_dir(folder)
+        p = os.path.join(d, name)
+        if os.path.islink(p):
+            return None
+        if os.path.dirname(os.path.realpath(p)) != os.path.realpath(d):
+            return None
+        if not os.path.isfile(p):
+            return None
+        return p
+
+    def _download(self, folder, name):
+        if not self.server.download_limiter.allow():
+            self._json(429, {"error": "massa baixades de cop, espera una estona"})
+            return
+        d = ensure_dir(folder)
+        if name is None:
+            files = []
+            try:
+                for n in sorted(os.listdir(d)):
+                    p = self._safe_file(folder, n)
+                    if not p:
+                        continue
+                    st = os.stat(p)
+                    files.append({"name": n, "bytes": st.st_size,
+                                  "date": time.strftime("%Y-%m-%d %H:%M:%S",
+                                                        time.localtime(st.st_mtime))})
+            except OSError as e:
+                self._json(500, {"error": "no s'ha pogut llegir la carpeta (%s)" % e})
+                return
+            self._json(200, {"dir": folder, "count": len(files),
+                             "total_bytes": sum(f["bytes"] for f in files),
+                             "files": files})
+            return
+
+        p = self._safe_file(folder, name)
+        if not p:
+            self.send_error(404)
+            return
+        try:
+            f = open(p, "rb")
+        except OSError:
+            self.send_error(404)
+            return
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            start, end, code = 0, size - 1, 200
+            rng = (self.headers.get("Range") or "").strip()
+            if rng.startswith("bytes=") and size > 0:
+                a, _, b = rng[6:].split(",")[0].partition("-")
+                try:
+                    if a == "":
+                        start = max(0, size - int(b))
+                    else:
+                        start = int(a)
+                        if b.strip():
+                            end = min(int(b), size - 1)
+                except ValueError:
+                    start, end, code = 0, size - 1, 200
+                else:
+                    if start >= size or start > end:
+                        self.send_response(416)
+                        self.send_header("Content-Range", "bytes */%d" % size)
+                        self.end_headers()
+                        return
+                    code = 206
+            length = end - start + 1
+            self.send_response(code)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            if code == 206:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+            self.send_header("Content-Disposition",
+                             'attachment; filename="%s"' % name.replace('"', ""))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            f.seek(start)
+            left = length
+            try:
+                while left > 0:
+                    chunk = f.read(min(CHUNK, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                return
+            log("baixada %s/%s (%d bytes)" % (folder, name, length))
+
+    def do_HEAD(self):
+        dl = self._download_parts()
+        if dl is not None:
+            self._download(*dl)
+            return
+        self.send_error(404)
+
     def do_GET(self):
+        dl = self._download_parts()
+        if dl is not None:
+            self._download(*dl)
+            return
         kind = self._kind()
         if kind == "fotos":
             self._html(PAGE_PHOTOS)
@@ -464,6 +598,7 @@ class UploadServer(http.server.ThreadingHTTPServer):
         super().__init__(addr, handler)
         self.photo_limiter = Limiter(40, 400)
         self.video_limiter = Limiter(10, 60)
+        self.download_limiter = Limiter(120, 2400)
 
     def handle_error(self, request, client_address):
         import sys
@@ -493,6 +628,7 @@ def main():
     if tok:
         log("fotos:  /puja/%s" % tok)
         log("vídeos: /puja-video/%s" % tok)
+        log("baixa:  /baixa/%s  (llista) i /baixa/%s/<nom>  (?dir=fotos-familia)" % (tok, tok))
     else:
         log("ATENCIÓ: no hi ha token a %s; les pàgines de pujada no respondran" % TOKEN_FILE)
     log("fotos a http://0.0.0.0:%d (arrel %s)" % (PORT_PHOTOS, ROOT))
