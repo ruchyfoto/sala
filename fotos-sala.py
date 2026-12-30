@@ -24,6 +24,7 @@ esborra el token, no queda res obert.
 """
 import http.server
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -59,7 +60,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.5.1"
+SALA_SERVER_VERSION = "2.5.2"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -1036,6 +1037,66 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
     server_version = "SalaFotos"
     timeout = 600         # un tros de 4 MB per una connexió lenta pot trigar; si s'encalla del tot, es talla
 
+    def end_headers(self):
+        # la pàgina de la sala viu a GitHub Pages: ens demana la llista des d'un altre origen
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        super().end_headers()
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    # --- fotos pel mateix port (el 8443 de Tailscale va deixar de respondre el 30/12) ---
+    def _fotos_list(self):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        rel = (q.get("dir") or [""])[0]
+        d = safe_path(rel)
+        if d is None:
+            self.send_error(403)
+            return
+        if not os.path.isdir(d):
+            self.send_error(404, "no such folder")
+            return
+        try:
+            noms = sorted(os.listdir(d), key=str.lower)
+        except OSError:
+            self.send_error(500, "no puc llegir la carpeta")
+            return
+        files, dirs = [], []
+        for n in noms:
+            fp = os.path.join(d, n)
+            if os.path.isdir(fp):
+                dirs.append(n)
+            elif n.lower().endswith(IMG_EXT):
+                try:
+                    r = os.path.relpath(fp, ROOT).replace(os.sep, "/")
+                    files.append({"name": n, "url": "/f/" + urllib.parse.quote(r),
+                                  "size": os.path.getsize(fp), "mtime": int(os.path.getmtime(fp))})
+                except OSError:
+                    pass
+        self._json(200, {"dir": rel, "count": len(files), "files": files, "dirs": dirs})
+
+    def _fotos_file(self, rel):
+        fp = safe_path(urllib.parse.unquote(rel))
+        if fp is None or not os.path.isfile(fp) or not fp.lower().endswith(IMG_EXT):
+            self.send_error(404)
+            return
+        try:
+            size = os.path.getsize(fp)
+            with open(fp, "rb") as f:
+                self.send_response(200)
+                self.send_header("Content-Type", mimetypes.guess_type(fp)[0] or "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile)
+        except OSError:
+            return
+
     def handle_one_request(self):
         """Compta les peticions en curs, per poder plegar sense tallar cap pujada."""
         global ACTIVE
@@ -1430,6 +1491,13 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 "heic": HEIC_CHAIN}
 
     def do_GET(self):
+        _p = urllib.parse.urlparse(self.path).path
+        if _p.rstrip("/") == "/list":
+            self._fotos_list()
+            return
+        if _p.startswith("/f/"):
+            self._fotos_file(_p[3:])
+            return
         dl = self._download_parts()
         if dl is not None:
             self._download(*dl)
