@@ -491,7 +491,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.8.0",
+    version: "1.8.1",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30,
@@ -1127,18 +1127,39 @@
     const p = profLoad();
     if (p) { SP.token = p.access; SP.refresh = p.refresh; SP.exp = p.exp || 0; }
   }
+  /* Una sola renovació alhora. Si la pàgina demana diverses coses alhora amb
+     el token caducat, abans es feien diverses renovacions en paral·lel amb el
+     mateix refresh token; quan Spotify en rota un, les altres fallen i la
+     pantalla acabava demanant de reconnectar sense motiu. */
+  let spRefreshing = null;
+
+  async function spRefreshNow() {
+    if (spRefreshing) return spRefreshing;
+    spRefreshing = (async () => {
+      const body = new URLSearchParams({
+        client_id: CFG.spotify.clientId, grant_type: "refresh_token", refresh_token: SP.refresh
+      });
+      for (let i = 0; i < 2; i++) {
+        try {
+          const r = await fetch("https://accounts.spotify.com/api/token", {
+            method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body
+          });
+          if (r.ok) { SP.authLost = false; SP.refreshError = ""; saveTokens(await r.json()); return SP.token || null; }
+          // 400/401 aquí vol dir refresh token revocat: això sí que demana reconnectar
+          if (r.status === 400 || r.status === 401) { SP.authLost = true; return null; }
+          SP.refreshError = "http " + r.status;
+        } catch (e) { SP.refreshError = "xarxa"; }
+        await new Promise((res) => setTimeout(res, 700 * (i + 1)));
+      }
+      return null;                       // error temporal: no es toca res del que hi ha desat
+    })();
+    try { return await spRefreshing; } finally { spRefreshing = null; }
+  }
+
   async function spAccess() {
     if (SP.token && Date.now() < SP.exp - 60000) return SP.token;
     if (!SP.refresh || !CFG.spotify.clientId) return null;
-    const body = new URLSearchParams({ client_id: CFG.spotify.clientId, grant_type: "refresh_token", refresh_token: SP.refresh });
-    try {
-      const r = await fetch("https://accounts.spotify.com/api/token", {
-        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body
-      });
-      if (!r.ok) return null;
-      saveTokens(await r.json());
-      return SP.token;
-    } catch (e) { return null; }
+    return await spRefreshNow();
   }
   async function spCall(path, opts) {
     // atenció: les capçaleres s'han de fusionar, no substituir, o es perd l'Authorization
@@ -1295,6 +1316,7 @@
 
   function pkErr(res) {
     if (res.status === 403) pkMsg("Spotify necessita que tornis a autoritzar l'aplicació (roda dentada).", true);
+    else if ((res.noAuth || res.status === 401) && !SP.authLost && SP.refreshError) pkMsg("No he pogut parlar amb Spotify (xarxa). Torno-ho a provar de seguida.", false);
     else if (res.noAuth || res.status === 401) pkMsg("Sessió de Spotify caducada.", true);
     else if (res.status === 429) pkMsg("Spotify va saturat. Espera un moment i torna-ho a provar.", false);
     else pkMsg("Spotify no ha respost (" + spErrMsg(res) + "). Torna-ho a provar.", false);
@@ -1523,6 +1545,8 @@
 
   async function spPoll() {
     if (!SP.refresh) return;
+    // renova una mica abans que caduqui, per no fer-ho mai a mig fer sonar res
+    if (SP.exp && Date.now() > SP.exp - 10 * 60000) await spAccess();
     const j = await spApi("/me/player");
     if (j) { SP.state = j; SP.deviceId = (j.device && j.device.id) || SP.deviceId; }
     renderNowPlaying();
@@ -1849,6 +1873,7 @@
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") { keepAwake(); if (SP.refresh) spPoll(); }
   });
+  window.addEventListener("online", () => { if (SP.refresh) spPoll(); });
   function goFullscreen() {
     const d = document.documentElement;
     if (!document.fullscreenElement && d.requestFullscreen) d.requestFullscreen().catch(() => {});
