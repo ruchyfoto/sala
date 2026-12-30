@@ -1,7 +1,7 @@
 /* Sala — configuració
    Aquest fitxer és l'únic que cal tocar per activar les connexions. */
 window.SALA_CONFIG = {
-  version: "1.0.2",
+  version: "1.0.4",
 
   spotify: {
     // Client ID de l'app de Spotify (públic, no és cap secret).
@@ -19,11 +19,11 @@ window.SALA_CONFIG = {
     json: "photos.json",
     refreshMinutes: 30,
 
-    // Carpeta del núvol: el servidor de fotos de casa (el Lenovo).
-    // A la mateixa màquina: http://localhost:8099
-    // Des d'un altre aparell de la xarxa Tailscale: https://<servidor>.<tailnet>.ts.net
+    // Carpeta del núvol: el servidor de fotos de casa (l'iMac, des del 29/12/2026).
+    // Des del 30/12/2026 la llista i les fotos surten pel mateix port que la
+    // resta del servidor (el 8443 de Tailscale va deixar de respondre).
     cloud: {
-      url: "http://localhost:8099",
+      url: "https://servidor.tailf5b9ef.ts.net",
       folder: "fotos-familia",
       refreshMinutes: 5
     }
