@@ -28,6 +28,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import signal
 import ast
 import urllib.request
@@ -58,7 +59,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.3.0"
+SALA_SERVER_VERSION = "2.4.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -914,6 +915,39 @@ def fetch_published_server():
     return text, vers
 
 
+def net_info():
+    """Adreça del Mac a la xarxa de casa i si el SMB hi escolta.
+
+    Serveix per diagnosticar des de fora problemes de xarxa local (per exemple
+    quan un altre Mac no pot muntar smb://<ip>/nuvell).
+    """
+    ip = ""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.5)
+        try:
+            s.connect(("1.1.1.1", 53))
+            ip = s.getsockname()[0]
+        finally:
+            s.close()
+    except OSError:
+        pass
+    smb = False
+    for port in (445, 139):
+        try:
+            c = socket.create_connection(("127.0.0.1", port), timeout=1)
+            c.close()
+            smb = True
+            break
+        except OSError:
+            pass
+    try:
+        host = socket.gethostname()
+    except OSError:
+        host = ""
+    return {"lan_ip": ip, "hostname": host, "smb": smb}
+
+
 def promote_self():
     """Si estem corrent des del fitxer .nou, el fem bo per a la propera vegada."""
     me = os.path.abspath(__file__)
@@ -1309,6 +1343,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         if not tok or not secrets.compare_digest(parts[1], tok):
             return None
         return {"version": SALA_SERVER_VERSION,
+                "net": net_info(),
                 "root": ROOT,
                 "dirs": [k for k, _ in UPLOAD_CHOICES],
                 "max_file": MAX_FILE,
