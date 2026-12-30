@@ -35,6 +35,7 @@ import shutil
 import socket
 import signal
 import ast
+import urllib.error
 import urllib.request
 import subprocess
 import sys
@@ -91,6 +92,94 @@ SHOP_FILE = os.environ.get("FOTOS_BOTIGA", os.path.join(os.path.dirname(TOKEN_FI
 SHOP = {}
 SHOP_LOCK = threading.Lock()
 SHOP_PREVIEW_DIR = os.path.join(tempfile.gettempdir(), "sala-botiga-vista")
+
+# ---- cobrament amb Stripe i entrega de l'original ----
+STRIPE_KEY_FILE = os.environ.get("FOTOS_STRIPE_KEY", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-stripe.key"))
+STRIPE_WH_FILE = os.environ.get("FOTOS_STRIPE_WEBHOOK", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-stripe-webhook.key"))
+SHOP_SITE = os.environ.get("FOTOS_BOTIGA_WEB", "https://ruchyfoto.github.io")
+PURCHASES_FILE = os.environ.get("FOTOS_COMPRES", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-compres.json"))
+PURCHASES = {}
+PURCHASES_LOCK = threading.Lock()
+ENTREGA_DAYS = 7
+ENTREGA_MAX = 5
+
+
+def read_secret_file(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = f.read().strip()
+        return v or ""
+    except Exception:
+        return ""
+
+
+def purchases_load():
+    try:
+        with open(PURCHASES_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def purchases_save():
+    try:
+        tmp = PURCHASES_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(PURCHASES, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, PURCHASES_FILE)
+    except Exception as e:
+        log("compres: no he pogut desar (%s)" % e)
+
+
+def stripe_api(path, params=None, method="POST"):
+    """Crida a l'API de Stripe amb la clau secreta del servidor."""
+    key = read_secret_file(STRIPE_KEY_FILE)
+    if not key:
+        return None, "falta la clau de Stripe al servidor"
+    data = None
+    url = "https://api.stripe.com/v1" + path
+    headers = {"Authorization": "Bearer " + key}
+    if params is not None:
+        data = urllib.parse.urlencode(params, doseq=True).encode()
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    elif method == "GET":
+        pass
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return json.loads(r.read().decode()), ""
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read().decode())
+            msg = (body.get("error") or {}).get("message") or str(body)
+        except Exception:
+            msg = "HTTP %s" % e.code
+        return None, msg
+    except Exception as e:
+        return None, str(e)
+
+
+def stripe_sig_ok(payload, header):
+    secret = read_secret_file(STRIPE_WH_FILE)
+    if not secret or not header:
+        return False
+    parts = dict()
+    for kv in str(header).split(","):
+        k, _, v = kv.partition("=")
+        if k == "t":
+            parts["t"] = v
+        elif k == "v1":
+            parts.setdefault("v1", []).append(v)
+    try:
+        t = int(parts.get("t", "0"))
+    except Exception:
+        return False
+    if abs(time.time() - t) > 300:
+        return False
+    signed = ("%d." % t).encode() + payload
+    want = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(want, v) for v in (parts.get("v1") or []))
 
 
 def shop_load():
@@ -297,7 +386,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.9.0"
+SALA_SERVER_VERSION = "2.10.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -2315,7 +2404,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 "moneda": it.get("moneda", "EUR"), "nota": it.get("nota", ""),
                 "vista": self._base_url() + "/botiga/" + urllib.parse.quote(sku) + "/vista",
             })
-        self._json(200, {"peces": out})
+        self._json(200, {"peces": out, "pagament": bool(read_secret_file(STRIPE_KEY_FILE))})
 
     def _shop_item_file(self, it):
         base = safe_path(it.get("dir", ""))
@@ -2457,6 +2546,145 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 shop_save()
         self._json(200, {"ok": bool(had)})
 
+    # --- cobrament i entrega ---
+    def _entrega_new(self, sku, email="", sessio=""):
+        tok = secrets.token_urlsafe(24)
+        now = time.time()
+        with PURCHASES_LOCK:
+            PURCHASES[tok] = {"sku": sku, "email": email[:200], "sessio": sessio,
+                              "created": int(now), "expires": int(now + ENTREGA_DAYS * 86400), "baixades": 0}
+            purchases_save()
+        return tok
+
+    def _entrega_url(self, tok):
+        return self._base_url() + "/c/" + tok
+
+    def _entrega_get(self, tok):
+        now = time.time()
+        with PURCHASES_LOCK:
+            e = dict(PURCHASES.get(tok) or {})
+        if not e:
+            self._gal_msg("Enllaç no vàlid", "Aquest enllaç de descàrrega no existeix.", 404)
+            return
+        if e.get("expires", 0) < now:
+            self._gal_msg("Enllaç caducat", "Aquest enllaç de descàrrega ja ha caducat.", 410)
+            return
+        if e.get("baixades", 0) >= ENTREGA_MAX:
+            self._gal_msg("Enllaç esgotat", "Aquest enllaç ja s'ha fet servir el nombre màxim de vegades.", 410)
+            return
+        with SHOP_LOCK:
+            it = dict(SHOP.get(e.get("sku")) or {})
+        titol = it.get("titol") or e.get("sku") or "la teva foto"
+        doc = (self._gal_head("La teva foto")
+               + '<h1>%s</h1><p class="sub">Gràcies per la compra. Descarrega el fitxer original aquí sota. '
+                 'L\'enllaç és personal, funciona fins al %s i admet fins a %d descàrregues.</p>'
+                 % (html.escape(titol), html.escape(time.strftime("%d/%m/%Y", time.localtime(e.get("expires", 0)))), ENTREGA_MAX)
+               + '<p><a class="dl" style="display:inline-block;padding:14px 22px;border-radius:12px;background:#fff;color:#0a0a0a;font-weight:600" '
+                 'href="/c/%s/baixa">Descarrega l\'original</a></p></main></html>' % urllib.parse.quote(tok))
+        self._gal_send(doc)
+
+    def _entrega_file(self, tok):
+        now = time.time()
+        with PURCHASES_LOCK:
+            e = dict(PURCHASES.get(tok) or {})
+        if not e or e.get("expires", 0) < now or e.get("baixades", 0) >= ENTREGA_MAX:
+            self.send_error(410)
+            return
+        with SHOP_LOCK:
+            it = dict(SHOP.get(e.get("sku")) or {})
+        base = safe_path(it.get("dir", ""))
+        name = str(it.get("fitxer", ""))
+        if base is None or not name or name != os.path.basename(name):
+            self.send_error(404)
+            return
+        src = os.path.join(base, name)
+        if os.path.dirname(src) != base or not os.path.isfile(src):
+            self.send_error(404)
+            return
+        with PURCHASES_LOCK:
+            if tok in PURCHASES:
+                PURCHASES[tok]["baixades"] = int(PURCHASES[tok].get("baixades", 0)) + 1
+                purchases_save()
+        try:
+            size = os.path.getsize(src)
+            with open(src, "rb") as f:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", 'attachment; filename="%s"' % name.replace('"', ""))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile)
+        except OSError:
+            pass
+
+    def _compra_paga(self, sku):
+        with SHOP_LOCK:
+            it = dict(SHOP.get(sku) or {})
+        if not it or it.get("amagat"):
+            self._json(404, {"error": "aquesta peça no existeix"})
+            return
+        params = [
+            ("mode", "payment"),
+            ("success_url", SHOP_SITE + "/compra.html?session_id={CHECKOUT_SESSION_ID}"),
+            ("cancel_url", SHOP_SITE + "/#botiga"),
+            ("line_items[0][quantity]", "1"),
+            ("line_items[0][price_data][currency]", (it.get("moneda") or "EUR").lower()),
+            ("line_items[0][price_data][unit_amount]", str(int(it.get("preu") or 0))),
+            ("line_items[0][price_data][product_data][name]", it.get("titol") or sku),
+            ("metadata[sku]", sku),
+            ("payment_intent_data[metadata][sku]", sku),
+        ]
+        if it.get("nota"):
+            params.append(("line_items[0][price_data][product_data][description]", it.get("nota")))
+        data, err = stripe_api("/checkout/sessions", params)
+        if not data:
+            log("compra: Stripe ha fallat (%s)" % err)
+            self._json(502, {"error": "no he pogut obrir el pagament", "detall": err})
+            return
+        self._json(200, {"url": data.get("url"), "sessio": data.get("id")})
+
+    def _compra_webhook(self, raw, sig):
+        if not stripe_sig_ok(raw, sig):
+            self._json(400, {"error": "signatura no vàlida"})
+            return
+        try:
+            ev = json.loads(raw.decode() or "{}")
+        except Exception:
+            self._json(400, {"error": "json no vàlid"})
+            return
+        tipus = ev.get("type") or ""
+        obj = ((ev.get("data") or {}).get("object") or {})
+        if tipus in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+            if (obj.get("payment_status") or "") in ("paid", "no_payment_required"):
+                sku = ((obj.get("metadata") or {}).get("sku") or "")
+                email = ((obj.get("customer_details") or {}).get("email") or obj.get("customer_email") or "")
+                sid = obj.get("id") or ""
+                with PURCHASES_LOCK:
+                    ja = any(v.get("sessio") == sid for v in PURCHASES.values())
+                if sku and not ja:
+                    self._entrega_new(sku, email, sid)
+                    log("compra: pagada %s (%s)" % (sku, email))
+        self._json(200, {"ok": True})
+
+    def _compra_entrega(self, sid):
+        with PURCHASES_LOCK:
+            for tok, v in PURCHASES.items():
+                if v.get("sessio") == sid:
+                    self._json(200, {"url": self._entrega_url(tok), "sku": v.get("sku")})
+                    return
+        data, err = stripe_api("/checkout/sessions/" + urllib.parse.quote(sid), method="GET")
+        if not data:
+            self._json(404, {"error": err or "no he trobat el pagament"})
+            return
+        if (data.get("payment_status") or "") != "paid":
+            self._json(409, {"error": "el pagament encara no consta com a fet"})
+            return
+        sku = ((data.get("metadata") or {}).get("sku") or "")
+        email = ((data.get("customer_details") or {}).get("email") or "")
+        tok = self._entrega_new(sku, email, sid)
+        self._json(200, {"url": self._entrega_url(tok), "sku": sku})
+
     def do_GET(self):
         _p = urllib.parse.urlparse(self.path).path
         if _p.startswith("/parella/"):
@@ -2481,6 +2709,19 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 self._share_list()
                 return
             self._share_admin(tok)
+            return
+        if _p.startswith("/c/"):
+            parts = _p.split("/", 4)
+            tok = parts[2].strip("/") if len(parts) > 2 else ""
+            rest = parts[3].strip("/") if len(parts) > 3 else ""
+            if rest == "baixa":
+                self._entrega_file(tok)
+            else:
+                self._entrega_get(tok)
+            return
+        if _p.startswith("/compra/") and _p.rstrip("/").endswith("/entrega"):
+            sid = _p.split("/")[2].strip("/")
+            self._compra_entrega(sid)
             return
         if _p == "/botiga/public":
             self._shop_public()
@@ -2682,6 +2923,21 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             raw = self.rfile.read(min(n, 8 * 1024)) if n > 0 else b""
             slug = _pp.split("/")[2].strip("/")
             self._gal_login_post(slug, raw)
+            return
+        if _pp.startswith("/compra/"):
+            rest = _pp[len("/compra/"):].strip("/")
+            if rest == "webhook":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    n = 0
+                raw = self.rfile.read(min(n, 512 * 1024)) if n > 0 else b""
+                self._compra_webhook(raw, self.headers.get("Stripe-Signature"))
+                return
+            if rest.endswith("/paga"):
+                self._compra_paga(rest[:-5].strip("/"))
+                return
+            self._json(404, {"error": "no hi és"})
             return
         if _pp.startswith("/botiga/"):
             tok = _pp.split("/", 3)[2].strip("/")
@@ -2981,6 +3237,7 @@ def main():
     SHARES = shares_load()
     GALS = gal_load()
     globals()["SHOP"] = shop_load()
+    globals()["PURCHASES"] = purchases_load()
     GAL_LIMIT = Limiter(20, 300)
     photos = PhotosServer(("0.0.0.0", PORT_PHOTOS), PhotoHandler)
     upload = UploadServer(("127.0.0.1", PORT_UPLOAD), UploadHandler)
