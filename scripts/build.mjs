@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 const SITE = "_site";
-const FILES = ["index.html", "config.js", "oauth.html", "README.md"];
+const FILES = ["index.html", "config.js", "qr.js", "oauth.html", "README.md"];
 
 await fs.rm(SITE, { recursive: true, force: true });
 await fs.mkdir(SITE, { recursive: true });
