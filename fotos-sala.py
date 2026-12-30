@@ -59,7 +59,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.5.0"
+SALA_SERVER_VERSION = "2.5.1"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -1662,7 +1662,7 @@ class UploadServer(http.server.ThreadingHTTPServer):
         self.update_limiter = Limiter(3, 10)
         self.photo_limiter = Limiter(40, 400)
         self.video_limiter = Limiter(10, 60)
-        self.download_limiter = Limiter(120, 2400)
+        self.download_limiter = Limiter(300, 9000)
 
     def handle_error(self, request, client_address):
         import sys
