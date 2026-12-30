@@ -22,6 +22,7 @@ El token es llegeix de /usr/local/etc/fotos-sala.token (variable
 FOTOS_TOKEN_FILE). Si el fitxer no existeix, les pàgines no responen: si algú
 esborra el token, no queda res obert.
 """
+import html
 import http.server
 import json
 import mimetypes
@@ -62,6 +63,46 @@ PAIR_BASE = os.environ.get("FOTOS_PAIR_BASE", "https://ruchyfoto.github.io/sala"
 PAIRS = {}
 PAIRS_LOCK = threading.Lock()
 PAIR_LIMIT = None            # s'inicialitza a l'engegada
+
+# ---- enllaços temporals per compartir una carpeta (estil WeTransfer) ----
+# Cada enllaç té el seu propi token aleatori (mai el token principal), és de
+# només lectura, apunta a UNA carpeta i caduca. Es desa en un fitxer perquè
+# sobrevisqui a un reinici del servidor.
+SHARES_FILE = os.environ.get("FOTOS_SHARES", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-comparteix.json"))
+SHARES = {}
+SHARES_LOCK = threading.Lock()
+SHARE_MAX_HOURS = 24 * 30
+
+
+def shares_load():
+    try:
+        with open(SHARES_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def shares_save():
+    try:
+        tmp = SHARES_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(SHARES, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, SHARES_FILE)
+    except Exception as e:
+        log("comparteix: no he pogut desar %s (%s)" % (SHARES_FILE, e))
+
+
+def human_size(n):
+    try:
+        n = float(n)
+    except Exception:
+        return ""
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            return ("%.0f %s" % (n, u)) if u == "B" else ("%.1f %s" % (n, u))
+        n /= 1024.0
+    return ""
 MAX_PHOTO = 25 * 1024 * 1024          # 25 MB per foto (pujada d'un sol cop)
 MAX_VIDEO = 2048 * 1024 * 1024        # 2 GB per vídeo (pujada d'un sol cop)
 MAX_FILE = 8 * 1024 * 1024 * 1024     # 8 GB per fitxer en pujada a trossos
@@ -69,7 +110,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.6.0"
+SALA_SERVER_VERSION = "2.7.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -1318,6 +1359,16 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             log("baixada %s/%s (%d bytes)" % (folder, name, length))
 
     def do_DELETE(self):
+        _dp = urllib.parse.urlparse(self.path).path
+        if _dp.startswith("/comparteix/"):
+            parts = _dp.split("/", 4)
+            tok = parts[2] if len(parts) > 2 else ""
+            sid = parts[3] if len(parts) > 3 else ""
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            self._share_revoke(sid)
+            return
         if self._delete_part():
             return
         dl = self._download_parts()
@@ -1552,10 +1603,245 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             p["tokens"] = tok
         self._json(200, {"ok": True})
 
+    def _main_token_ok(self, tok):
+        real = read_token()
+        if not real or not tok:
+            return False
+        try:
+            return secrets.compare_digest(str(tok), real)
+        except Exception:
+            return False
+
+    # --- compartir carpetes ---
+    def _share_dir_ok(self, rel):
+        """La carpeta ha d'existir, ser dins de ROOT i no ser l'arrel mateixa."""
+        rel = str(rel or "").strip().strip("/")
+        if not rel or ".." in rel.split("/") or rel.startswith("."):
+            return None
+        p = safe_path(rel)
+        if p is None or p == ROOT or not os.path.isdir(p):
+            return None
+        return (rel, p)
+
+    def _share_new(self, data):
+        got = self._share_dir_ok((data or {}).get("dir"))
+        if not got:
+            self._json(400, {"error": "aquesta carpeta no es pot compartir"})
+            return
+        rel, _p = got
+        try:
+            hours = float((data or {}).get("hours") or 24)
+        except Exception:
+            hours = 24
+        hours = max(0.25, min(hours, SHARE_MAX_HOURS))
+        sid = secrets.token_urlsafe(24)
+        now = time.time()
+        with SHARES_LOCK:
+            SHARES[sid] = {"dir": rel, "created": int(now), "expires": int(now + hours * 3600),
+                           "note": str((data or {}).get("note") or "")[:120]}
+            shares_save()
+        self._json(200, {"id": sid, "dir": rel, "expires": SHARES[sid]["expires"],
+                         "url": self._base_url() + "/s/" + sid})
+
+    def _share_list(self):
+        now = time.time()
+        out = []
+        with SHARES_LOCK:
+            for sid, v in sorted(SHARES.items(), key=lambda kv: kv[1].get("created", 0), reverse=True):
+                out.append({"id": sid, "dir": v.get("dir"), "created": v.get("created"),
+                            "expires": v.get("expires"), "caducat": v.get("expires", 0) < now,
+                            "url": self._base_url() + "/s/" + sid, "note": v.get("note", "")})
+        self._json(200, {"shares": out})
+
+    def _share_revoke(self, sid):
+        with SHARES_LOCK:
+            had = SHARES.pop(sid, None)
+            if had:
+                shares_save()
+        self._json(200, {"ok": bool(had)})
+
+    def _base_url(self):
+        host = self.headers.get("Host") or "servidor"
+        return "https://" + host
+
+    def _share_admin(self, tok):
+        esc = html.escape
+        dirs = []
+        try:
+            dirs = [d for d in list_dest_dirs() if d]
+        except Exception:
+            dirs = []
+        opts = "".join('<option value="%s">%s</option>' % (esc(d), esc(d)) for d in dirs)
+        doc = ('<!doctype html><html lang="ca"><meta charset="utf-8">'
+               '<meta name="viewport" content="width=device-width,initial-scale=1">'
+               '<title>Compartir carpetes</title><style>'
+               'body{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}'
+               'main{max-width:760px;margin:0 auto;padding:32px 20px 60px}'
+               'h1{font-size:24px;margin:0 0 18px}h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:#9aa0a6;margin:28px 0 10px}'
+               'label{display:block;font-size:13px;color:#9aa0a6;margin:10px 0 4px}'
+               'select,input{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:12px;border:1px solid #2a2e37;'
+               'background:#14161b;color:#fff;font:inherit}'
+               'button{margin-top:14px;padding:11px 18px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}'
+               'button.g{background:transparent;color:#fff;border:1px solid #2a2e37;font-weight:500}'
+               'ul{list-style:none;padding:0;margin:0}li{border-top:1px solid #1d2027;padding:12px 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap}'
+               '.u{flex:1 1 260px;word-break:break-all;color:#8ab4f8;text-decoration:none;font-size:14px}'
+               '.m{color:#9aa0a6;font-size:13px}.cad{color:#f28b82}'
+               '#msg{color:#9aa0a6;font-size:14px;min-height:20px;margin-top:10px}'
+               '</style><main><h1>Compartir una carpeta</h1>'
+               '<label>Carpeta</label><select id="dir">' + opts + '</select>'
+               '<label>Quant de temps</label><select id="hours">'
+               '<option value="1">1 hora</option><option value="6">6 hores</option>'
+               '<option value="24" selected>1 dia</option><option value="72">3 dies</option>'
+               '<option value="168">7 dies</option></select>'
+               '<button id="fer">Crea l\'enllaç</button><div id="msg"></div>'
+               '<h2>Enllaços actius</h2><ul id="llista"></ul></main><script>'
+               'const T=' + json.dumps(tok) + ';'
+               'const L=document.getElementById("llista"),M=document.getElementById("msg");'
+               'function esc(s){const d=document.createElement("div");d.textContent=s;return d.innerHTML}'
+               'async function pinta(){const r=await fetch("/comparteix/"+T+"/json",{cache:"no-store"});'
+               'if(!r.ok){M.textContent="No puc llegir la llista.";return}const j=await r.json();L.textContent="";'
+               'if(!j.shares.length){L.innerHTML="<li class=m>Encara no n\'hi ha cap.</li>";return}'
+               'for(const s of j.shares){const li=document.createElement("li");'
+               'const a=document.createElement("a");a.className="u";a.href=s.url;a.target="_blank";a.textContent=s.url;'
+               'const m=document.createElement("span");m.className="m"+(s.caducat?" cad":"");'
+               'm.textContent=s.dir+" · "+(s.caducat?"caducat":("fins "+new Date(s.expires*1000).toLocaleString()));'
+               'const b=document.createElement("button");b.className="g";b.textContent="Retira";'
+               'b.onclick=async()=>{await fetch("/comparteix/"+T+"/"+s.id,{method:"DELETE"});pinta()};'
+               'li.appendChild(a);li.appendChild(m);li.appendChild(b);L.appendChild(li)}}'
+               'document.getElementById("fer").onclick=async()=>{M.textContent="Creant…";'
+               'const dir=document.getElementById("dir").value,h=Number(document.getElementById("hours").value);'
+               'const r=await fetch("/comparteix/"+T,{method:"POST",headers:{"Content-Type":"application/json"},'
+               'body:JSON.stringify({dir:dir,hours:h})});const j=await r.json();'
+               'if(!r.ok){M.textContent=j.error||"No s\'ha pogut crear";return}'
+               'M.textContent="Fet: "+j.url;pinta()};pinta();</script></html>')
+        b = doc.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _share_get(self, sid):
+        now = time.time()
+        with SHARES_LOCK:
+            v = SHARES.get(sid)
+        if not v:
+            self._share_page(None, sid)
+            return
+        if v.get("expires", 0) < now:
+            self._share_page(v, sid, expired=True)
+            return
+        p = safe_path(v["dir"])
+        if p is None or not os.path.isdir(p):
+            self._share_page(None, sid)
+            return
+        try:
+            noms = sorted(os.listdir(p), key=str.lower)
+        except OSError:
+            noms = []
+        files = []
+        for n in noms:
+            fp = os.path.join(p, n)
+            if os.path.isfile(fp):
+                try:
+                    files.append((n, os.path.getsize(fp)))
+                except OSError:
+                    pass
+        self._share_page(v, sid, files=files)
+
+    def _share_file(self, sid, name):
+        now = time.time()
+        with SHARES_LOCK:
+            v = SHARES.get(sid)
+        if not v or v.get("expires", 0) < now:
+            self.send_error(404)
+            return
+        name = urllib.parse.unquote(name)
+        if not name or name != os.path.basename(name) or name.startswith("."):
+            self.send_error(404)
+            return
+        p = safe_path(os.path.join(v["dir"], name))
+        base = safe_path(v["dir"])
+        if p is None or base is None or os.path.dirname(p) != base or not os.path.isfile(p):
+            self.send_error(404)
+            return
+        try:
+            size = os.path.getsize(p)
+            with open(p, "rb") as f:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition",
+                                 'attachment; filename="%s"' % name.replace('"', ""))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile)
+        except OSError:
+            pass
+
+    def _share_page(self, v, sid, files=None, expired=False):
+        esc = html.escape
+        if expired:
+            title, body = "Enllaç caducat", "<p>Aquest enllaç ja no serveix. Demana'n un de nou.</p>"
+        elif v is None:
+            title, body = "Enllaç no vàlid", "<p>Aquest enllaç no existeix o s'ha retirat.</p>"
+        else:
+            title = v.get("dir", "Carpeta")
+            files = files or []
+            when = time.strftime("%d/%m/%Y %H:%M", time.localtime(v.get("expires", 0)))
+            rows = []
+            for n, sz in files:
+                u = "/s/" + urllib.parse.quote(sid) + "/" + urllib.parse.quote(n)
+                rows.append('<li><a href="%s" download>%s</a><span>%s</span></li>' % (u, esc(n), esc(human_size(sz))))
+            total = human_size(sum(sz for _n, sz in files)) if files else ""
+            body = ('<p class="sub">%d fitxers%s · disponible fins al %s</p>'
+                    % (len(files), (" · " + total) if total else "", esc(when)))
+            body += "<ul>" + ("".join(rows) if rows else '<li class="buit">Aquesta carpeta és buida.</li>') + "</ul>"
+        doc = ('<!doctype html><html lang="ca"><meta charset="utf-8">'
+               '<meta name="viewport" content="width=device-width,initial-scale=1">'
+               '<title>%s</title><style>'
+               'body{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}'
+               'main{max-width:760px;margin:0 auto;padding:32px 20px 60px}'
+               'h1{font-size:24px;margin:0 0 4px}.sub{color:#9aa0a6;font-size:14px;margin:0 0 20px}'
+               'ul{list-style:none;padding:0;margin:0}li{display:flex;align-items:center;gap:14px;'
+               'border-top:1px solid #1d2027;padding:12px 0}'
+               'li a{color:#8ab4f8;text-decoration:none;flex:1 1 auto;word-break:break-all}'
+               'li span{color:#9aa0a6;font-size:13px;flex:0 0 auto}'
+               '.buit{color:#9aa0a6}'
+               '</style><main><h1>%s</h1>%s</main></html>') % (esc(title), esc(title), body)
+        b = doc.encode()
+        self.send_response(200 if not (expired or v is None) else 410)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
     def do_GET(self):
         _p = urllib.parse.urlparse(self.path).path
         if _p.startswith("/parella/"):
             self._pair_get(_p.split("/", 2)[2].strip("/"))
+            return
+        if _p.startswith("/s/"):
+            parts = _p.split("/", 3)
+            sid = parts[2] if len(parts) > 2 else ""
+            if len(parts) > 3 and parts[3]:
+                self._share_file(sid, parts[3])
+            else:
+                self._share_get(sid)
+            return
+        if _p.startswith("/comparteix/"):
+            parts = _p.split("/", 3)
+            tok = parts[2].strip("/") if len(parts) > 2 else ""
+            rest = parts[3].strip("/") if len(parts) > 3 else ""
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            if rest == "json":
+                self._share_list()
+                return
+            self._share_admin(tok)
             return
         if _p.rstrip("/") == "/list":
             self._fotos_list()
@@ -1676,6 +1962,23 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         _pp = urllib.parse.urlparse(self.path).path
+        if _pp.startswith("/comparteix/"):
+            tok = _pp.split("/", 3)[2].strip("/")
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(min(n, 16 * 1024)) if n > 0 else b"{}"
+            try:
+                data = json.loads(raw.decode() or "{}")
+            except Exception:
+                self._json(400, {"error": "json no vàlid"})
+                return
+            self._share_new(data)
+            return
         if _pp.rstrip("/") == "/parella/nova":
             self._pair_new()
             return
@@ -1918,8 +2221,9 @@ def main():
         log("ATENCIÓ: no hi ha token a %s; les pàgines de pujada no respondran" % TOKEN_FILE)
     log("fotos a http://0.0.0.0:%d (arrel %s)" % (PORT_PHOTOS, ROOT))
     log("pujada a http://127.0.0.1:%d (fotos -> %s, vídeos -> %s)" % (PORT_UPLOAD, DEST_PHOTOS, DEST_VIDEO))
-    global PAIR_LIMIT
+    global PAIR_LIMIT, SHARES
     PAIR_LIMIT = Limiter(10, 120)
+    SHARES = shares_load()
     photos = PhotosServer(("0.0.0.0", PORT_PHOTOS), PhotoHandler)
     upload = UploadServer(("127.0.0.1", PORT_UPLOAD), UploadHandler)
     # Els ports ja estan lligats: si hem arrencat bé, ara sí que fem bo el
