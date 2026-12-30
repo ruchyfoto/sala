@@ -22,6 +22,8 @@ El token es llegeix de /usr/local/etc/fotos-sala.token (variable
 FOTOS_TOKEN_FILE). Si el fitxer no existeix, les pàgines no responen: si algú
 esborra el token, no queda res obert.
 """
+import hashlib
+import hmac
 import html
 import http.server
 import json
@@ -36,6 +38,7 @@ import ast
 import urllib.request
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -72,6 +75,124 @@ SHARES_FILE = os.environ.get("FOTOS_SHARES", os.path.join(os.path.dirname(TOKEN_
 SHARES = {}
 SHARES_LOCK = threading.Lock()
 SHARE_MAX_HOURS = 24 * 30
+
+# ---- galeries privades amb contrasenya ----
+GAL_FILE = os.environ.get("FOTOS_GALERIES", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-galeries.json"))
+GAL_KEY_FILE = os.environ.get("FOTOS_GALERIES_KEY", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-galeries.key"))
+GALS = {}
+GALS_LOCK = threading.Lock()
+GAL_COOKIE = "sala_gal"
+GAL_HOURS = 12
+GAL_PREVIEW_DIR = os.path.join(tempfile.gettempdir(), "sala-galeries-vista")
+GAL_LIMIT = None
+GAL_SECRET = b""
+
+
+def gal_secret():
+    global GAL_SECRET
+    if GAL_SECRET:
+        return GAL_SECRET
+    try:
+        with open(GAL_KEY_FILE, "rb") as f:
+            k = f.read()
+        if len(k) >= 16:
+            GAL_SECRET = k
+            return k
+    except Exception:
+        pass
+    k = secrets.token_bytes(32)
+    try:
+        with open(GAL_KEY_FILE, "wb") as f:
+            f.write(k)
+        os.chmod(GAL_KEY_FILE, 0o600)
+    except Exception:
+        pass
+    GAL_SECRET = k
+    return k
+
+
+def gal_load():
+    try:
+        with open(GAL_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def gal_save():
+    try:
+        tmp = GAL_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(GALS, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, GAL_FILE)
+    except Exception as e:
+        log("galeries: no he pogut desar (%s)" % e)
+
+
+def gal_hash(pw, salt_hex=None):
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    dk = hashlib.scrypt(str(pw).encode(), salt=salt, n=16384, r=8, p=1, dklen=32)
+    return salt.hex(), dk.hex()
+
+
+def gal_check(rec, pw):
+    try:
+        salt = bytes.fromhex(rec.get("salt", ""))
+        want = bytes.fromhex(rec.get("hash", ""))
+        dk = hashlib.scrypt(str(pw).encode(), salt=salt, n=16384, r=8, p=1, dklen=32)
+        return hmac.compare_digest(dk, want)
+    except Exception:
+        return False
+
+
+def gal_sign(slug, exp):
+    msg = "%s|%d" % (slug, exp)
+    mac = hmac.new(gal_secret(), msg.encode(), hashlib.sha256).hexdigest()[:32]
+    return msg + "|" + mac
+
+
+def gal_verify(val):
+    parts = str(val or "").split("|")
+    if len(parts) != 3:
+        return None
+    slug, exp, mac = parts
+    want = hmac.new(gal_secret(), ("%s|%s" % (slug, exp)).encode(), hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(mac, want):
+        return None
+    try:
+        if int(exp) < time.time():
+            return None
+    except Exception:
+        return None
+    return slug
+
+
+def gal_preview(src):
+    """Vista reduïda d'una imatge, amb memòria cau. None si no se'n pot fer."""
+    try:
+        os.makedirs(GAL_PREVIEW_DIR, exist_ok=True)
+        st = os.stat(src)
+        key = "%s-%d-%d.jpg" % (hashlib.sha1(src.encode()).hexdigest()[:16], st.st_size, int(st.st_mtime))
+        out = os.path.join(GAL_PREVIEW_DIR, key)
+        if os.path.exists(out) and os.path.getsize(out) > 0:
+            return out
+        intents = [
+            ["sips", "-Z", "1600", "-s", "format", "jpeg", "-s", "formatOptions", "72", src, "--out", out],
+            ["magick", src, "-auto-orient", "-resize", "1600x1600>", "-quality", "72", out],
+            ["convert", src, "-auto-orient", "-resize", "1600x1600>", "-quality", "72", out],
+        ]
+        for cmd in intents:
+            try:
+                subprocess.run(cmd, capture_output=True, timeout=60)
+            except Exception:
+                continue
+            if os.path.exists(out) and os.path.getsize(out) > 0:
+                return out
+        log("galeries: no he pogut fer la vista de %s" % src)
+    except Exception as e:
+        log("galeries: vista fallida %s" % e)
+    return None
 
 
 def shares_load():
@@ -110,7 +231,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.7.1"
+SALA_SERVER_VERSION = "2.8.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -1360,6 +1481,15 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         _dp = urllib.parse.urlparse(self.path).path
+        if _dp.startswith("/galeries/"):
+            parts = _dp.split("/", 4)
+            tok = parts[2] if len(parts) > 2 else ""
+            slug = parts[3] if len(parts) > 3 else ""
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            self._gal_delete(slug.strip("/"))
+            return
         if _dp.startswith("/comparteix/"):
             parts = _dp.split("/", 4)
             tok = parts[2] if len(parts) > 2 else ""
@@ -1819,6 +1949,284 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    # --- galeries privades ---
+    def _gal_cookie_slug(self):
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == GAL_COOKIE:
+                return gal_verify(urllib.parse.unquote(v))
+        return None
+
+    def _gal_rec(self, slug):
+        with GALS_LOCK:
+            rec = GALS.get(slug)
+        return dict(rec) if rec else None
+
+    def _gal_files(self, rec):
+        base = safe_path(rec.get("dir", ""))
+        if base is None or not os.path.isdir(base):
+            return None, []
+        out = []
+        try:
+            for n in sorted(os.listdir(base), key=str.lower):
+                fp = os.path.join(base, n)
+                if os.path.isfile(fp) and n.lower().endswith(IMG_EXT):
+                    out.append(n)
+        except OSError:
+            pass
+        return base, out
+
+    def _gal_head(self, title, extra=""):
+        return ('<!doctype html><html lang="ca"><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<title>%s</title><style>'
+                'body{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}'
+                'main{max-width:1100px;margin:0 auto;padding:28px 18px 70px}'
+                'h1{font-size:24px;margin:0 0 4px}.sub{color:#9aa0a6;font-size:14px;margin:0 0 20px}'
+                'a{color:#8ab4f8;text-decoration:none}'
+                '.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}'
+                '.grid a{display:block;border-radius:12px;overflow:hidden;background:#14161b;line-height:0}'
+                '.grid img{width:100%%;height:auto;display:block}'
+                '.dl{display:block;text-align:center;padding:8px;font-size:13px;background:#14161b}'
+                'form{max-width:420px;margin:8vh auto;background:#101216;border:1px solid #1d2027;border-radius:18px;padding:26px}'
+                'label{display:block;font-size:13px;color:#9aa0a6;margin:12px 0 4px}'
+                'input,select{width:100%%;box-sizing:border-box;padding:11px 12px;border-radius:12px;border:1px solid #2a2e37;background:#14161b;color:#fff;font:inherit}'
+                'button{margin-top:16px;padding:11px 18px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}'
+                '.err{color:#f28b82;font-size:14px;margin-top:10px}%s'
+                '</style><main>') % (html.escape(title), extra)
+
+    def _gal_send(self, doc, code=200):
+        b = doc.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _gal_msg(self, title, text, code=200):
+        self._gal_send(self._gal_head(title) + "<h1>%s</h1><p class=\"sub\">%s</p></main></html>"
+                       % (html.escape(title), html.escape(text)), code)
+
+    def _gal_login_page(self, slug, rec, err=""):
+        e = '<div class="err">%s</div>' % html.escape(err) if err else ""
+        doc = (self._gal_head(rec.get("name") or slug)
+               + '<form method="post" action="/g/%s/entra">' % urllib.parse.quote(slug)
+               + '<h1>%s</h1><p class="sub">Aquesta galeria és privada. Escriu la contrasenya que t\'han donat.</p>' % html.escape(rec.get("name") or slug)
+               + '<label>Contrasenya</label><input type="password" name="pw" autocomplete="current-password" autofocus>'
+               + '<button type="submit">Entra</button>' + e + '</form></main></html>')
+        self._gal_send(doc, 401 if err else 200)
+
+    def _gal_page(self, slug, rec):
+        base, files = self._gal_files(rec)
+        if base is None:
+            self._gal_msg("Galeria no disponible", "La carpeta d'aquesta galeria no hi és al servidor.", 404)
+            return
+        q = urllib.parse.quote
+        items = []
+        for n in files:
+            vu = "/g/%s/v/%s" % (q(slug), q(n))
+            cell = '<a href="%s" target="_blank" rel="noopener"><img src="%s" alt="%s" loading="lazy"></a>' % (vu, vu, html.escape(n))
+            if rec.get("allow_download"):
+                cell += '<a class="dl" href="/g/%s/d/%s" download>Descarrega</a>' % (q(slug), q(n))
+            items.append(cell)
+        doc = (self._gal_head(rec.get("name") or slug)
+               + '<h1>%s</h1><p class="sub">%d fotos · <a href="/g/%s/surt">Surt</a></p>'
+                 % (html.escape(rec.get("name") or slug), len(files), q(slug))
+               + '<div class="grid">' + "".join(items) + '</div></main></html>')
+        self._gal_send(doc)
+
+    def _gal_login_post(self, slug, body):
+        if GAL_LIMIT is not None and not GAL_LIMIT.allow():
+            self._gal_login_page(slug, self._gal_rec(slug) or {}, "Massa intents. Espera un moment.")
+            return
+        rec = self._gal_rec(slug)
+        if not rec:
+            self._gal_msg("Galeria no vàlida", "Aquest enllaç no existeix.", 404)
+            return
+        exp = rec.get("expires") or 0
+        if exp and exp < time.time():
+            self._gal_msg("Galeria caducada", "Aquesta galeria ja no és disponible.", 410)
+            return
+        try:
+            data = urllib.parse.parse_qs(body.decode("utf-8", "replace"))
+        except Exception:
+            data = {}
+        pw = (data.get("pw") or [""])[0]
+        if not gal_check(rec, pw):
+            self._gal_login_page(slug, rec, "Contrasenya incorrecta.")
+            return
+        exp2 = int(time.time()) + GAL_HOURS * 3600
+        cookie = "%s=%s; Path=/g/%s; Max-Age=%d; HttpOnly; Secure; SameSite=Lax" % (
+            GAL_COOKIE, urllib.parse.quote(gal_sign(slug, exp2)), urllib.parse.quote(slug), GAL_HOURS * 3600)
+        self.send_response(303)
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Location", "/g/" + urllib.parse.quote(slug))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _gal_file(self, slug, rec, rest):
+        if self._gal_cookie_slug() != slug:
+            self.send_error(403)
+            return
+        kind, _, name = rest.partition("/")
+        name = urllib.parse.unquote(name)
+        if not name or name != os.path.basename(name) or name.startswith("."):
+            self.send_error(404)
+            return
+        base = safe_path(rec.get("dir", ""))
+        if base is None:
+            self.send_error(404)
+            return
+        src = os.path.join(base, name)
+        if os.path.dirname(src) != base or not os.path.isfile(src):
+            self.send_error(404)
+            return
+        if kind == "v":
+            out = gal_preview(src)
+            if not out:
+                self.send_error(415, "no he pogut preparar la vista")
+                return
+            try:
+                size = os.path.getsize(out)
+                with open(out, "rb") as f:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(size))
+                    self.send_header("Cache-Control", "private, max-age=3600")
+                    self.end_headers()
+                    shutil.copyfileobj(f, self.wfile)
+            except OSError:
+                pass
+            return
+        if not rec.get("allow_download"):
+            self.send_error(403)
+            return
+        try:
+            size = os.path.getsize(src)
+            with open(src, "rb") as f:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", 'attachment; filename="%s"' % name.replace('"', ""))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile)
+        except OSError:
+            pass
+
+    def _gal_public(self):
+        now = time.time()
+        out = []
+        with GALS_LOCK:
+            items = list(GALS.items())
+        for slug, rec in sorted(items, key=lambda kv: kv[1].get("created", 0), reverse=True):
+            exp = rec.get("expires") or 0
+            if exp and exp < now:
+                continue
+            base, files = self._gal_files(rec)
+            cover = ""
+            if files:
+                cover = self._base_url() + "/g/%s/portada" % urllib.parse.quote(slug)
+            out.append({"slug": slug, "name": rec.get("name") or slug, "cover": cover,
+                        "count": len(files), "descarrega": bool(rec.get("allow_download"))})
+        self._json(200, {"galeries": out})
+
+    def _gal_admin(self, tok):
+        dirs = []
+        try:
+            dirs = [d for d in list_dest_dirs() if d]
+        except Exception:
+            pass
+        opts = "".join('<option value="%s">%s</option>' % (html.escape(d), html.escape(d)) for d in dirs)
+        now = time.time()
+        with GALS_LOCK:
+            items = sorted(GALS.items(), key=lambda kv: kv[1].get("created", 0), reverse=True)
+        rows = []
+        for slug, rec in items:
+            exp = rec.get("expires") or 0
+            when = "sense caducitat" if not exp else ("caducada" if exp < now else time.strftime("%d/%m/%Y", time.localtime(exp)))
+            rows.append('<li><a class="u" href="/g/%s" target="_blank">/g/%s</a>'
+                        '<span class="m">%s · %s · %s</span>'
+                        '<button class="g" data-del="%s">Esborra</button></li>'
+                        % (html.escape(slug), html.escape(slug), html.escape(rec.get("name") or slug),
+                           html.escape(rec.get("dir") or ""), html.escape(when), html.escape(slug)))
+        doc = ('<!doctype html><html lang="ca"><meta charset="utf-8">'
+               '<meta name="viewport" content="width=device-width,initial-scale=1">'
+               '<title>Galeries privades</title><style>'
+               'body{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}'
+               'main{max-width:820px;margin:0 auto;padding:32px 20px 60px}'
+               'h1{font-size:24px;margin:0 0 18px}h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:#9aa0a6;margin:28px 0 10px}'
+               'label{display:block;font-size:13px;color:#9aa0a6;margin:10px 0 4px}'
+               'input,select{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:12px;border:1px solid #2a2e37;background:#14161b;color:#fff;font:inherit}'
+               'button{margin-top:14px;padding:11px 18px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}'
+               'button.g{background:transparent;color:#fff;border:1px solid #2a2e37;font-weight:500;margin:0}'
+               'ul{list-style:none;padding:0;margin:0}li{border-top:1px solid #1d2027;padding:12px 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap}'
+               '.u{flex:1 1 240px;color:#8ab4f8;text-decoration:none;word-break:break-all;font-size:14px}'
+               '.m{color:#9aa0a6;font-size:13px}#msg{color:#9aa0a6;font-size:14px;min-height:20px;margin-top:10px}'
+               '.row{display:flex;gap:12px;flex-wrap:wrap}.row>div{flex:1 1 200px}'
+               '</style><main><h1>Galeries privades</h1>'
+               '<label>Nom de la galeria</label><input id="nom" placeholder="Casament Anna i Pau">'
+               '<label>Carpeta al servidor</label><select id="dir">' + opts + '</select>'
+               '<label>Contrasenya per al client</label><input id="pw" placeholder="una contrasenya fàcil de dir per telèfon">'
+               '<div class="row"><div><label>Caduca</label><select id="dies">'
+               '<option value="0">No caduca</option><option value="7">7 dies</option>'
+               '<option value="30" selected>30 dies</option><option value="90">90 dies</option></select></div>'
+               '<div><label>Descàrregues</label><select id="dl"><option value="1" selected>Permet descarregar</option>'
+               '<option value="0">Només veure</option></select></div></div>'
+               '<button id="fer">Crea la galeria</button><div id="msg"></div>'
+               '<h2>Galeries</h2><ul id="llista">' + ("".join(rows) or '<li class="m">Encara no n\'hi ha cap.</li>') + '</ul></main><script>'
+               'const T=' + json.dumps(tok) + ';const M=document.getElementById("msg");'
+               'document.getElementById("fer").onclick=async()=>{M.textContent="Creant…";'
+               'const b={name:document.getElementById("nom").value,dir:document.getElementById("dir").value,'
+               'password:document.getElementById("pw").value,days:Number(document.getElementById("dies").value),'
+               'allow_download:document.getElementById("dl").value==="1"};'
+               'const r=await fetch("/galeries/"+T,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});'
+               'const j=await r.json();if(!r.ok){M.textContent=j.error||"No s\'ha pogut crear";return}'
+               'M.textContent="Feta: "+j.url+"  (contrasenya: la que has escrit)";setTimeout(()=>location.reload(),1200)};'
+               'document.querySelectorAll("button[data-del]").forEach(b=>{b.onclick=async()=>{'
+               'await fetch("/galeries/"+T+"/"+encodeURIComponent(b.dataset.del),{method:"DELETE"});location.reload()}});'
+               '</script></html>')
+        self._gal_send(doc)
+
+    def _gal_create(self, data):
+        got = self._share_dir_ok((data or {}).get("dir"))
+        if not got:
+            self._json(400, {"error": "aquesta carpeta no es pot fer servir"})
+            return
+        rel, _p = got
+        pw = str((data or {}).get("password") or "")
+        if len(pw) < 4:
+            self._json(400, {"error": "la contrasenya ha de tenir com a mínim 4 caràcters"})
+            return
+        name = str((data or {}).get("name") or rel)[:80]
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower().strip())[:40].strip("-") or "galeria"
+        try:
+            days = float((data or {}).get("days") or 0)
+        except Exception:
+            days = 0
+        salt, h = gal_hash(pw)
+        now = time.time()
+        with GALS_LOCK:
+            base = slug
+            i = 2
+            while slug in GALS:
+                slug = "%s-%d" % (base, i)
+                i += 1
+            GALS[slug] = {"name": name, "dir": rel, "salt": salt, "hash": h, "created": int(now),
+                          "expires": int(now + days * 86400) if days > 0 else 0,
+                          "allow_download": bool((data or {}).get("allow_download", True))}
+            gal_save()
+        self._json(200, {"slug": slug, "url": self._base_url() + "/g/" + slug})
+
+    def _gal_delete(self, slug):
+        with GALS_LOCK:
+            had = GALS.pop(slug, None)
+            if had:
+                gal_save()
+        self._json(200, {"ok": bool(had)})
+
     def do_GET(self):
         _p = urllib.parse.urlparse(self.path).path
         if _p.startswith("/parella/"):
@@ -1843,6 +2251,64 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 self._share_list()
                 return
             self._share_admin(tok)
+            return
+        if _p == "/galeries/public":
+            self._gal_public()
+            return
+        if _p.startswith("/galeries/"):
+            tok = _p.split("/", 3)[2].strip("/")
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            self._gal_admin(tok)
+            return
+        if _p.startswith("/g/"):
+            parts = _p.split("/", 4)
+            slug = parts[2].strip("/") if len(parts) > 2 else ""
+            rest = "/".join(parts[3:]).strip("/") if len(parts) > 3 else ""
+            rec = self._gal_rec(slug)
+            if not rec:
+                self._gal_msg("Galeria no vàlida", "Aquest enllaç no existeix.", 404)
+                return
+            exp = rec.get("expires") or 0
+            if exp and exp < time.time():
+                self._gal_msg("Galeria caducada", "Aquesta galeria ja no és disponible.", 410)
+                return
+            if rest == "surt":
+                self.send_response(303)
+                self.send_header("Set-Cookie", "%s=; Path=/g/%s; Max-Age=0; HttpOnly; Secure; SameSite=Lax" % (GAL_COOKIE, urllib.parse.quote(slug)))
+                self.send_header("Location", "/g/" + urllib.parse.quote(slug))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if rest == "portada":
+                _base, _files = self._gal_files(rec)
+                if not _files:
+                    self.send_error(404)
+                    return
+                out = gal_preview(os.path.join(_base, _files[0]))
+                if not out:
+                    self.send_error(404)
+                    return
+                try:
+                    with open(out, "rb") as f:
+                        b = f.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(b)))
+                    self.send_header("Cache-Control", "public, max-age=600")
+                    self.end_headers()
+                    self.wfile.write(b)
+                except OSError:
+                    pass
+                return
+            if rest.startswith("v/") or rest.startswith("d/"):
+                self._gal_file(slug, rec, rest)
+                return
+            if self._gal_cookie_slug() != slug:
+                self._gal_login_page(slug, rec)
+                return
+            self._gal_page(slug, rec)
             return
         if _p.rstrip("/") == "/list":
             self._fotos_list()
@@ -1963,6 +2429,32 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         _pp = urllib.parse.urlparse(self.path).path
+        if _pp.startswith("/g/") and _pp.rstrip("/").endswith("/entra"):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(min(n, 8 * 1024)) if n > 0 else b""
+            slug = _pp.split("/")[2].strip("/")
+            self._gal_login_post(slug, raw)
+            return
+        if _pp.startswith("/galeries/"):
+            tok = _pp.split("/", 3)[2].strip("/")
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(min(n, 16 * 1024)) if n > 0 else b"{}"
+            try:
+                data = json.loads(raw.decode() or "{}")
+            except Exception:
+                self._json(400, {"error": "json no vàlid"})
+                return
+            self._gal_create(data)
+            return
         if _pp.startswith("/comparteix/"):
             tok = _pp.split("/", 3)[2].strip("/")
             if not self._main_token_ok(tok):
@@ -2222,9 +2714,11 @@ def main():
         log("ATENCIÓ: no hi ha token a %s; les pàgines de pujada no respondran" % TOKEN_FILE)
     log("fotos a http://0.0.0.0:%d (arrel %s)" % (PORT_PHOTOS, ROOT))
     log("pujada a http://127.0.0.1:%d (fotos -> %s, vídeos -> %s)" % (PORT_UPLOAD, DEST_PHOTOS, DEST_VIDEO))
-    global PAIR_LIMIT, SHARES
+    global PAIR_LIMIT, SHARES, GALS, GAL_LIMIT
     PAIR_LIMIT = Limiter(10, 120)
     SHARES = shares_load()
+    GALS = gal_load()
+    GAL_LIMIT = Limiter(20, 300)
     photos = PhotosServer(("0.0.0.0", PORT_PHOTOS), PhotoHandler)
     upload = UploadServer(("127.0.0.1", PORT_UPLOAD), UploadHandler)
     # Els ports ja estan lligats: si hem arrencat bé, ara sí que fem bo el
