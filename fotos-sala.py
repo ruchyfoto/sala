@@ -130,17 +130,33 @@ def gal_save():
         log("galeries: no he pogut desar (%s)" % e)
 
 
-def gal_hash(pw, salt_hex=None):
+GAL_PBKDF2_ITER = 200000
+
+
+def gal_hash(pw, salt_hex=None, alg=None):
+    """Hash de contrasenya. scrypt si el Python del sistema el té; si no,
+    PBKDF2-SHA256, que hi és sempre (el Python de macOS sovint no porta scrypt)."""
     salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
-    dk = hashlib.scrypt(str(pw).encode(), salt=salt, n=16384, r=8, p=1, dklen=32)
-    return salt.hex(), dk.hex()
+    pw = str(pw).encode()
+    if alg != "pbkdf2":
+        try:
+            dk = hashlib.scrypt(pw, salt=salt, n=16384, r=8, p=1, dklen=32)
+            return salt.hex(), dk.hex(), "scrypt"
+        except Exception:
+            pass
+    dk = hashlib.pbkdf2_hmac("sha256", pw, salt, GAL_PBKDF2_ITER, dklen=32)
+    return salt.hex(), dk.hex(), "pbkdf2"
 
 
 def gal_check(rec, pw):
     try:
         salt = bytes.fromhex(rec.get("salt", ""))
         want = bytes.fromhex(rec.get("hash", ""))
-        dk = hashlib.scrypt(str(pw).encode(), salt=salt, n=16384, r=8, p=1, dklen=32)
+        pw = str(pw).encode()
+        if rec.get("alg") == "pbkdf2":
+            dk = hashlib.pbkdf2_hmac("sha256", pw, salt, GAL_PBKDF2_ITER, dklen=32)
+        else:
+            dk = hashlib.scrypt(pw, salt=salt, n=16384, r=8, p=1, dklen=32)
         return hmac.compare_digest(dk, want)
     except Exception:
         return False
@@ -231,7 +247,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.8.0"
+SALA_SERVER_VERSION = "2.8.1"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -2206,7 +2222,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             days = float((data or {}).get("days") or 0)
         except Exception:
             days = 0
-        salt, h = gal_hash(pw)
+        salt, h, alg = gal_hash(pw)
         now = time.time()
         with GALS_LOCK:
             base = slug
@@ -2214,7 +2230,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             while slug in GALS:
                 slug = "%s-%d" % (base, i)
                 i += 1
-            GALS[slug] = {"name": name, "dir": rel, "salt": salt, "hash": h, "created": int(now),
+            GALS[slug] = {"name": name, "dir": rel, "salt": salt, "hash": h, "alg": alg, "created": int(now),
                           "expires": int(now + days * 86400) if days > 0 else 0,
                           "allow_download": bool((data or {}).get("allow_download", True))}
             gal_save()
