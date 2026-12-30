@@ -163,6 +163,7 @@
   }
   #pk-search::placeholder{ color:rgba(255,255,255,.45); }
   #pk-list{ overflow-y:auto; padding:0 10px 8px; -webkit-overflow-scrolling:touch; }
+  .pksec{ padding:16px 14px 6px; font-size:12px; letter-spacing:.18em; text-transform:uppercase; color:var(--muted); }
   .pkrow{ display:flex; align-items:center; gap:14px; width:100%; padding:9px 12px; border:0; border-radius:16px;
     background:none; color:#fff; text-align:left; cursor:pointer; font-family:inherit; }
   .pkrow:hover{ background:rgba(255,255,255,.07); }
@@ -262,8 +263,7 @@
   #nowplaying.mini #np-bar,
   #nowplaying.mini #np-vol,
   #nowplaying.mini #np-prev,
-  #nowplaying.mini #np-next,
-  #nowplaying.mini #np-browse{ display:none; }
+  #nowplaying.mini #np-next{ display:none; }
   #nowplaying.mini #np-controls{ gap:0; margin-left:2px; }
   #nowplaying.mini .npbtn{ padding:6px; }
   #nowplaying.mini .npbtn svg{ width:22px; height:22px; }
@@ -335,10 +335,10 @@
 
 <div id="picker"><div id="pkcard">
   <div id="pkhead">
-    <div id="pktitle">Canvia la música</div>
+    <div id="pktitle">Música</div>
     <button class="x" id="picker-close" aria-label="Tanca">×</button>
   </div>
-  <input id="pk-search" type="search" placeholder="Cerca una playlist" autocomplete="off" spellcheck="false">
+  <input id="pk-search" type="search" placeholder="Cerca cançons, àlbums o playlists" autocomplete="off" spellcheck="false">
   <div id="pk-list"></div>
   <div id="pk-msg" class="pkmsg"></div>
 </div></div>
@@ -483,7 +483,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.7.6",
+    version: "1.7.9",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30,
@@ -1193,63 +1193,96 @@
     }
   }
 
-  function pkRow(p) {
+  /* ---- resultats: cançons, àlbums, playlists i artistes ---- */
+  const PK_KINDS = [
+    { key: "tracks",    label: "Cançons",   kind: "track" },
+    { key: "albums",    label: "Àlbums",    kind: "album" },
+    { key: "playlists", label: "Playlists", kind: "playlist" },
+    { key: "artists",   label: "Artistes",  kind: "artist" }
+  ];
+
+  function pkImg(list) {
+    const imgs = (list || []).filter((i) => i && i.url);
+    if (!imgs.length) return "";
+    return imgs[Math.min(1, imgs.length - 1)].url;
+  }
+
+  function pkRow(item, kind) {
     const b = document.createElement("button");
-    b.className = "pkrow";
+    b.className = "pkrow"; b.type = "button";
     const img = document.createElement("img");
     img.alt = ""; img.loading = "lazy";
-    const imgs = (p.images || []);
-    if (imgs.length) img.src = imgs[imgs.length - 1].url;
-    const txt = document.createElement("div");
-    txt.className = "pktxt";
-    const nm = document.createElement("div");
-    nm.className = "pkname";
-    nm.textContent = p.name || "Playlist";
-    const sub = document.createElement("div");
-    sub.className = "pksub";
-    const owner = (p.owner && (p.owner.display_name || p.owner.id)) || "";
-    const n = (p.tracks && p.tracks.total) || 0;
-    sub.textContent = owner + (n ? " · " + n + " cançons" : "");
-    txt.appendChild(nm); txt.appendChild(sub);
+    const name = item.name || "—";
+    let sub = "";
+    if (kind === "track") {
+      img.src = pkImg(item.album && item.album.images);
+      const arts = (item.artists || []).map((a) => a.name).filter(Boolean).join(", ");
+      sub = arts + (item.album && item.album.name ? " · " + item.album.name : "");
+    } else if (kind === "album") {
+      img.src = pkImg(item.images);
+      const arts = (item.artists || []).map((a) => a.name).filter(Boolean).join(", ");
+      sub = arts + (item.total_tracks ? " · " + item.total_tracks + " cançons" : "");
+    } else if (kind === "playlist") {
+      img.src = pkImg(item.images);
+      const owner = (item.owner && (item.owner.display_name || item.owner.id)) || "";
+      const n = (item.tracks && item.tracks.total) || 0;
+      sub = owner + (n ? " · " + n + " cançons" : "");
+    } else {
+      img.src = pkImg(item.images);
+      sub = "Artista";
+    }
+    const txt = document.createElement("div"); txt.className = "pktxt";
+    const nm = document.createElement("div"); nm.className = "pkname"; nm.textContent = name;
+    const sb = document.createElement("div"); sb.className = "pksub"; sb.textContent = sub;
+    txt.appendChild(nm); txt.appendChild(sb);
     b.appendChild(img); b.appendChild(txt);
-    b.addEventListener("click", () => pkPlay(p));
+    b.addEventListener("click", () => pkPlay(item, kind));
     return b;
   }
 
-  function pkRender(items) {
+  function pkSection(label) {
+    const h = document.createElement("div");
+    h.className = "pksec"; h.textContent = label;
+    return h;
+  }
+
+  function pkRenderGroups(groups) {
     el.pkList.textContent = "";
-    if (!items.length) { pkMsg(PK.q ? "No he trobat cap playlist amb aquest nom." : "Aquí no hi ha playlists.", false); return; }
-    pkMsg("", false);
     const frag = document.createDocumentFragment();
-    items.forEach((p) => { if (p && p.uri) frag.appendChild(pkRow(p)); });
+    let any = false;
+    groups.forEach((g) => {
+      const items = (g.items || []).filter((x) => x && x.uri);
+      if (!items.length) return;
+      any = true;
+      frag.appendChild(pkSection(g.label));
+      items.forEach((x) => frag.appendChild(pkRow(x, g.kind)));
+    });
+    if (!any) { pkMsg(PK.q ? "No he trobat res amb aquest nom." : "Aquí no hi ha playlists.", false); return; }
+    pkMsg("", false);
     el.pkList.appendChild(frag);
   }
 
-  /* Spotify va baixar el màxim de /search de 50 a 10 (febrer 2026) i respon
-     "Invalid limit" a qualsevol limit més gran. Demanem pàgines de 10 i en
-     juntem fins a 30, amb recanvi sense limit si en tornen a canviar el màxim. */
+  /* Spotify limita /search a 10 resultats per tipus i petició (febrer 2026) i
+     respon "Invalid limit" a qualsevol limit més gran: una sola crida amb els
+     quatre tipus, i si algun dia tornen a canviar el màxim, recanvi sense limit. */
   async function pkSearch(q, seq) {
-    const PAGE = 10, MAXP = 3;
     const qs = encodeURIComponent(q);
-    let items = [], total = Infinity, withLimit = true;
-    for (let p = 0; p < MAXP && items.length < total; p++) {
-      let path = "/search?type=playlist&q=" + qs + "&offset=" + (p * PAGE);
-      if (withLimit) path += "&limit=" + PAGE;
-      const res = await spCall(path);
+    let res = await spCall("/search?type=track,album,playlist,artist&q=" + qs + "&limit=10");
+    if (seq !== PK.seq) return null;
+    if (!res.ok && res.status === 400) {
+      res = await spCall("/search?type=track,album,playlist,artist&q=" + qs);
       if (seq !== PK.seq) return null;
-      if (!res.ok && withLimit && res.status === 400) {
-        // el limit ha estat rebutjat: tornem a començar sense limit (5 per defecte)
-        withLimit = false; items = []; total = Infinity; p = -1; continue;
-      }
-      if (!res.ok) return res;
-      const pl = (res.data && res.data.playlists) || {};
-      total = (typeof pl.total === "number") ? pl.total : 0;
-      const got = (pl.items || []).filter(Boolean);
-      if (!got.length) break;
-      items = items.concat(got);
-      if (!withLimit) break;              // sense limit no podem paginar de 10 en 10
     }
-    return { status: 200, ok: true, data: { items: items } };
+    if (!res.ok) return res;
+    const d = res.data || {};
+    return { status: 200, ok: true, groups: PK_KINDS.map((k) => ({ label: k.label, kind: k.kind, items: ((d[k.key] && d[k.key].items) || []) })) };
+  }
+
+  function pkErr(res) {
+    if (res.status === 403) pkMsg("Spotify necessita que tornis a autoritzar l'aplicació (roda dentada).", true);
+    else if (res.noAuth || res.status === 401) pkMsg("Sessió de Spotify caducada.", true);
+    else if (res.status === 429) pkMsg("Spotify va saturat. Espera un moment i torna-ho a provar.", false);
+    else pkMsg("Spotify no ha respost (" + spErrMsg(res) + "). Torna-ho a provar.", false);
   }
 
   async function pkLoad(q) {
@@ -1257,35 +1290,56 @@
     const seq = ++PK.seq;
     el.pkList.textContent = "";
     pkMsg(q ? "Cercant…" : "Carregant…", false);
-    const res = q
-      ? await pkSearch(q, seq)
-      : await spCall("/me/playlists?limit=50");
-    if (seq !== PK.seq || !res) return;            // ja hi ha una cerca més nova
-    if (!res.ok) {
-      if (res.status === 403) {
-        pkMsg("Per veure i triar les teves playlists, Spotify necessita que tornis a autoritzar l'aplicació amb aquest permís nou.", true);
-      } else if (res.noAuth || res.status === 401) {
-        pkMsg("Sessió de Spotify caducada.", true);
-      } else {
-        pkMsg("Spotify no ha respost (" + spErrMsg(res) + "). Torna-ho a provar.", false);
-      }
+    if (!q) {
+      const res = await spCall("/me/playlists?limit=50");
+      if (seq !== PK.seq) return;
+      if (!res.ok) { pkErr(res); return; }
+      const items = (((res.data && res.data.items) || []).filter(Boolean));
+      pkRenderGroups([{ label: "Les teves playlists", kind: "playlist", items: items }]);
       return;
     }
-    const items = (((res.data && res.data.items) || []).filter(Boolean));
-    pkRender(items);
+    const res = await pkSearch(q, seq);
+    if (!res || seq !== PK.seq) return;
+    if (!res.ok) { pkErr(res); return; }
+    pkRenderGroups(res.groups);
   }
 
-  async function pkPlay(p) {
+  /* El reproductor de la pàgina s'adorm quan la pantalla porta estona quieta.
+     Quan passa, el dispositiu desapareix i la reproducció torna 404: el
+     despertem i, si cal, li passem la reproducció abans de fer sonar res. */
+  async function pkDeviceId() {
     const dev = activeDevice();
-    const body = { context_uri: p.uri };
-    if (dev && dev.id) body.device_id = dev.id;
-    else if (SP.deviceId) body.device_id = SP.deviceId;
-    const res = await spCall("/me/player/play", {
+    if (dev && dev.id) return dev.id;
+    if (SP.player && SP.player.connect) { try { await SP.player.connect(); } catch (e) {} }
+    const id = SP.sdkDeviceId || SP.deviceId;
+    if (!id) return null;
+    await spCall("/me/player", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device_ids: [id], play: false })
+    });
+    return id;
+  }
+
+  async function pkPlay(item, kind) {
+    if (!item || !item.uri) return;
+    const body = (kind === "track") ? { uris: [item.uri] } : { context_uri: item.uri };
+    const devId = await pkDeviceId();
+    if (devId) body.device_id = devId;
+    let res = await spCall("/me/player/play", {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
     });
+    if (!res.ok && (res.status === 404 || res.status === 502)) {
+      // el dispositiu encara s'estava despertant: un segon intent
+      await new Promise((r) => setTimeout(r, 900));
+      const again = await pkDeviceId();
+      if (again) body.device_id = again;
+      res = await spCall("/me/player/play", {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+      });
+    }
     if (!res.ok) { toast("Spotify: " + spErrMsg(res), 6000); return; }
     pkClose();
-    toast("Sonant: " + (p.name || "playlist"), 3500);
+    toast("Sonant: " + (item.name || (kind === "track" ? "cançó" : "música")), 3500);
     setTimeout(spPoll, 900);
   }
 
