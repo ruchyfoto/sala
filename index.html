@@ -171,6 +171,10 @@
   .pkbar .btn.on{ background:#1db954; color:#06110a; border-color:transparent; font-weight:700; }
   .pkrow .pkn{ width:24px; text-align:right; color:var(--muted); font-size:13px; flex:0 0 auto; }
   .pkrow .chev{ color:var(--muted); font-size:20px; padding-left:6px; flex:0 0 auto; }
+  .pkrow .pkq{ margin-left:6px; flex:0 0 auto; width:38px; height:38px; border-radius:12px; border:1px solid var(--line);
+    background:transparent; color:#fff; font-size:20px; line-height:1; cursor:pointer; font-family:inherit; }
+  .pkrow .pkq:hover{ background:rgba(255,255,255,.10); }
+  .pkrow .pkq:disabled{ opacity:.5; }
   #pair{ position:fixed; inset:0; z-index:60; display:none; align-items:center; justify-content:center;
     padding:clamp(14px,4vw,40px); background:rgba(4,5,7,.78); -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px); }
   #pair.on{ display:flex; }
@@ -514,7 +518,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.9.0",
+    version: "1.9.1",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30,
@@ -1383,8 +1387,8 @@
   }
 
   function pkRow(item, kind) {
-    const b = document.createElement("button");
-    b.className = "pkrow"; b.type = "button";
+    const b = document.createElement("div");
+    b.className = "pkrow"; b.setAttribute("role", "button"); b.tabIndex = 0;
     const img = document.createElement("img");
     img.alt = ""; img.loading = "lazy";
     const name = item.name || "—";
@@ -1418,8 +1422,35 @@
       b.addEventListener("click", () => pkOpenContext(item, kind));
     } else {
       b.addEventListener("click", () => pkPlay(item, kind));
+      if (kind === "track") b.appendChild(pkQueueBtn(item.uri, item.name));
     }
     return b;
+  }
+
+  /* Un toc per afegir una cançó a la cua, sense sortir d'on ets. */
+  function pkQueueBtn(uri, label) {
+    const q = document.createElement("button");
+    q.type = "button"; q.className = "pkq"; q.textContent = "+";
+    q.title = "Afegeix a la cua";
+    q.setAttribute("aria-label", "Afegeix a la cua");
+    q.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      q.disabled = true;
+      const ok = await spQueue(uri, label);
+      q.disabled = false;
+      if (ok) { q.textContent = "\u2713"; setTimeout(() => { q.textContent = "+"; }, 1800); }
+    });
+    return q;
+  }
+
+  async function spQueue(uri, label) {
+    const devId = await pkDeviceId();
+    let q = "/me/player/queue?uri=" + encodeURIComponent(uri);
+    if (devId) q += "&device_id=" + encodeURIComponent(devId);
+    const res = await spCall(q, { method: "POST" });
+    if (!res.ok) { toast("Spotify: " + spErrMsg(res), 5000); return false; }
+    toast("A la cua: " + (label || "cançó"), 3000);
+    return true;
   }
 
   function pkSection(label) {
@@ -1623,8 +1654,8 @@
     const frag = document.createDocumentFragment();
     frag.appendChild(head); frag.appendChild(bar);
     ctx.tracks.forEach((t, i) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.className = "pkrow pktrack";
+      const b = document.createElement("div");
+      b.className = "pkrow pktrack"; b.setAttribute("role", "button"); b.tabIndex = 0;
       const n = document.createElement("span"); n.className = "pkn"; n.textContent = String(i + 1);
       const txt = document.createElement("div"); txt.className = "pktxt";
       const nm2 = document.createElement("div"); nm2.className = "pkname"; nm2.textContent = t.name;
@@ -1636,6 +1667,7 @@
         const body = { context_uri: ctx.uri, offset: { uri: t.uri } };
         if (await pkPlayBody(body, t.name)) pkClose();
       });
+      b.appendChild(pkQueueBtn(t.uri, t.name));
       frag.appendChild(b);
     });
     el.pkList.appendChild(frag);
