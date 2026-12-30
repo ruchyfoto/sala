@@ -55,7 +55,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.0.0"
+SALA_SERVER_VERSION = "2.1.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -178,6 +178,17 @@ CSS = """
     border-radius:14px;padding:14px 16px;font-size:16px;margin:0 0 18px;
     -webkit-appearance:none;appearance:none}
   .to{font-size:12px;color:rgba(255,255,255,.38);margin-top:7px}
+  .ask{margin-top:18px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);
+    border-radius:16px;padding:16px}
+  .askq{margin:0 0 12px;font-size:17px;font-weight:600}
+  .asklist{display:grid;gap:8px}
+  .fbtn{width:100%;text-align:left;background:rgba(255,255,255,.1);color:#fff;border:0;
+    border-radius:12px;padding:14px 16px;font-size:16px;font-family:inherit;cursor:pointer}
+  .fbtn:active{transform:scale(.99)}
+  .askno{width:100%;margin-top:10px;background:none;border:0;color:rgba(255,255,255,.45);
+    font-size:14px;font-family:inherit;padding:8px;cursor:pointer}
+  li.skip .st{color:#fbbf24}
+  li.skip .bar i{background:#fbbf24;width:100%}
 """
 
 JS_COMMON = """
@@ -186,8 +197,18 @@ JS_COMMON = """
   var done = document.getElementById('done');
   var input = document.getElementById('file');
   var drop = document.getElementById('drop');
-  var pending = 0, total = 0, okCount = 0;
-  var CHUNK = 4 * 1024 * 1024;
+  var ask = document.getElementById('ask');
+  var askList = document.getElementById('asklist');
+  var askNo = document.getElementById('askno');
+  var total = 0, finished = 0, okCount = 0, skipCount = 0;
+  var CHUNK = 2 * 1024 * 1024;
+  var MAXPAR = 2;
+  var queue = [], running = 0, batch = [];
+
+  function human(b) {
+    if (b >= 1073741824) return (b / 1073741824).toFixed(1) + ' GB';
+    return Math.max(1, Math.round(b / 1048576)) + ' MB';
+  }
 
   function row(name, dest) {
     var li = document.createElement('li');
@@ -199,46 +220,112 @@ JS_COMMON = """
     return li;
   }
 
-  function human(b) {
-    if (b >= 1073741824) return (b / 1073741824).toFixed(1) + ' GB';
-    return Math.max(1, Math.round(b / 1048576)) + ' MB';
+  function token() {
+    var p = location.pathname.split('/').filter(Boolean);
+    return p[1] || '';
   }
 
-  function send(file) {
-    var dest = sel.value;
-    var li = row(file.name, sel.options[sel.selectedIndex].text);
+  // El nom de la pujada surt del propi fitxer: aixi, si el tornes a triar,
+  // el servidor reconeix el tros que ja tenia i continua on era.
+  function uploadId(f) {
+    var s = f.name + '|' + f.size + '|' + (f.lastModified || 0);
+    var h = 0;
+    for (var i = 0; i < s.length; i++) { h = ((h << 5) - h + s.charCodeAt(i)) | 0; }
+    return 'f' + Math.abs(h).toString(36) + '-' + f.size.toString(36);
+  }
+
+  function bump() {
+    finished++;
+    if (finished >= total && !queue.length && !running) {
+      if (okCount > 0 || skipCount > 0) done.hidden = false;
+      input.value = '';
+    }
+  }
+
+  function pump() {
+    while (running < MAXPAR && queue.length) {
+      running++;
+      check(queue.shift());
+    }
+  }
+
+  // Abans de pujar res, mirem si aquell fitxer ja hi es a la carpeta triada.
+  function check(job) {
+    job.li = row(job.f.name, job.label);
+    var url = '/existeix/' + encodeURIComponent(token()) +
+              '?dir=' + encodeURIComponent(job.dir) +
+              '&name=' + encodeURIComponent(job.f.name) +
+              '&size=' + job.f.size;
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.timeout = 20000;
+    xhr.onload = function () {
+      var j = {};
+      try { j = JSON.parse(xhr.responseText) || {}; } catch (e) {}
+      if (xhr.status === 200 && j.exists) {
+        job.li.classList.add('skip');
+        job.li.querySelector('.st').textContent = 'ja hi és';
+        job.li.querySelector('.to').textContent = job.label + ' · ja hi havia un fitxer amb aquest nom';
+        skipCount++;
+        running--;
+        bump();
+        pump();
+        return;
+      }
+      send(job);
+    };
+    xhr.onerror = xhr.ontimeout = function () { send(job); };
+    xhr.send();
+  }
+
+  function send(job) {
+    var f = job.f, li = job.li;
     var bar = li.querySelector('.bar i');
     var st = li.querySelector('.st');
-    var id = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+    var id = uploadId(f);
     var offset = 0, tries = 0;
 
-    function fail(msg) {
-      pending--;
-      li.classList.add('err');
-      st.textContent = msg || 'error';
-      finish();
+    function end(good, msg) {
+      running--;
+      if (good) {
+        okCount++;
+        bar.style.width = '100%';
+        st.textContent = 'feta';
+      } else {
+        li.classList.add('err');
+        st.textContent = msg || 'error';
+      }
+      bump();
+      pump();
+    }
+
+    function retry(msg) {
+      tries++;
+      if (tries > 6) { end(false, msg || 'sense connexió'); return; }
+      var wait = Math.min(30000, 1500 * Math.pow(2, tries - 1));
+      st.textContent = 'reintentant (' + tries + '/6)...';
+      setTimeout(step, wait);
     }
 
     function step() {
-      var slice = file.slice(offset, Math.min(offset + CHUNK, file.size));
+      var slice = f.slice(offset, Math.min(offset + CHUNK, f.size));
       var q = '?upload=' + encodeURIComponent(id) +
               '&offset=' + offset +
-              '&size=' + file.size +
-              '&dir=' + encodeURIComponent(dest) +
-              '&name=' + encodeURIComponent(file.name);
+              '&size=' + f.size +
+              '&dir=' + encodeURIComponent(job.dir) +
+              '&name=' + encodeURIComponent(f.name);
       var xhr = new XMLHttpRequest();
       xhr.open('POST', location.pathname + q, true);
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-      xhr.timeout = 180000;
+      xhr.timeout = 240000;
       xhr.upload.onprogress = function (e) {
         if (!e.lengthComputable) return;
-        var p = Math.round(100 * (offset + e.loaded) / file.size);
-        bar.style.width = p + '%';
-        st.textContent = human(offset + e.loaded) + ' / ' + human(file.size);
+        bar.style.width = Math.round(100 * (offset + e.loaded) / f.size) + '%';
+        st.textContent = human(offset + e.loaded) + ' / ' + human(f.size);
       };
       xhr.onload = function () {
         if (xhr.status === 409) {
-          // el servidor i el navegador no van pel mateix compte: reprenem on es va quedar
+          // el servidor te mes trossos dels que pensavem: continuem des d'on es
           var r = {};
           try { r = JSON.parse(xhr.responseText) || {}; } catch (e) {}
           offset = r.offset || 0;
@@ -246,55 +333,74 @@ JS_COMMON = """
         }
         if (xhr.status >= 200 && xhr.status < 300) {
           offset += slice.size;
-          bar.style.width = Math.round(100 * offset / file.size) + '%';
-          st.textContent = human(offset) + ' / ' + human(file.size);
-          if (offset >= file.size) {
-            pending--;
-            bar.style.width = '100%';
-            st.textContent = 'feta';
-            okCount++;
-            return finish();
-          }
+          tries = 0;
+          bar.style.width = Math.round(100 * offset / f.size) + '%';
+          st.textContent = human(offset) + ' / ' + human(f.size);
+          if (offset >= f.size) { end(true); return; }
           return step();
         }
         var m = '';
         try { m = (JSON.parse(xhr.responseText) || {}).error || ''; } catch (e) {}
-        fail(m || ('error ' + xhr.status));
-      };
-      xhr.onerror = xhr.ontimeout = function () {
-        tries++;
-        if (tries <= 3) {
-          st.textContent = 'reintentant...';
-          setTimeout(step, 1200 * tries);
-        } else {
-          fail('sense connexió');
+        if (xhr.status === 413 || xhr.status === 415 || xhr.status === 400) {
+          end(false, m || ('error ' + xhr.status));
+          return;
         }
+        retry(m);
       };
+      xhr.onerror = xhr.ontimeout = function () { retry(''); };
       xhr.send(slice);
     }
 
-    if (!file.size) { fail('el fitxer és buit'); return; }
+    if (!f.size) { end(false, 'el fitxer és buit'); return; }
     step();
   }
 
-  function finish() {
-    if (pending > 0) return;
-    if (okCount > 0) done.hidden = false;
-    if (okCount === total && total > 0) input.value = '';
+  function showAsk() {
+    askList.innerHTML = '';
+    FOLDERS.forEach(function (f) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fbtn';
+      b.textContent = f[1];
+      b.onclick = function () { startBatch(f[0], f[1]); };
+      askList.appendChild(b);
+    });
+    ask.hidden = false;
+  }
+
+  var wake = null;
+  function keepAwake() {
+    if (navigator.wakeLock && navigator.wakeLock.request) {
+      navigator.wakeLock.request('screen').then(function (w) {
+        wake = w;
+        w.addEventListener('release', function () { wake = null; });
+      }).catch(function () {});
+    }
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && (running > 0 || queue.length)) keepAwake();
+  });
+
+  function startBatch(dir, label) {
+    ask.hidden = true;
+    sel.value = dir;
+    done.hidden = true;
+    var arr = batch;
+    batch = [];
+    total += arr.length;
+    arr.forEach(function (f) { queue.push({f: f, dir: dir, label: label}); });
+    keepAwake();
+    pump();
   }
 
   function handle(files) {
     var arr = Array.prototype.slice.call(files || []).filter(function (f) { return ACCEPT; });
     if (!arr.length) return;
-    done.hidden = true;
-    total += arr.length;
-    pending += arr.length;
-    if (navigator.wakeLock && navigator.wakeLock.request) {
-      navigator.wakeLock.request('screen').catch(function () {});
-    }
-    arr.forEach(send);
+    batch = arr;
+    showAsk();
   }
 
+  askNo.addEventListener('click', function () { ask.hidden = true; batch = []; input.value = ''; });
   input.addEventListener('change', function () { handle(input.files); });
   ['dragenter', 'dragover'].forEach(function (ev) {
     drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); });
@@ -328,6 +434,7 @@ def page(kind):
     for key, label in UPLOAD_CHOICES:
         sel = " selected" if key == default_dir else ""
         opts.append('<option value="' + key + '"' + sel + '>' + label + '</option>')
+    folders_js = json.dumps([[k, l] for k, l in UPLOAD_CHOICES], ensure_ascii=False)
 
     accept_attr = "image/*,video/*,.arw,.cr2,.cr3,.nef,.dng,.raf,.orf,.rw2"
     accept_js = ("/^(image|video)\\//.test(f.type) || "
@@ -335,7 +442,10 @@ def page(kind):
                  "mp4|mov|m4v|webm)$/i.test(f.name)")
     note = ("Màxim 8 GB per fitxer. Acceptem JPG, PNG, WebP, HEIC i RAW de càmera "
             "(ARW, CR2, CR3, NEF, DNG). Les fotos HEIC les convertim nosaltres a JPEG. "
-            "Si una pujada es talla, torna a triar el mateix fitxer i continua on era.")
+            "Si una pujada es talla, torna a triar el mateix fitxer i continua on era. "
+            "Si un fitxer ja hi és a la carpeta, t'ho diu i no el duplica. "
+            "Pots triar tots els fitxers que vulguis de cop: es pugen de dos en dos "
+            "i no cal que estiguis pendent, però deixa la pestanya oberta fins que acabin.")
 
     return ("<!doctype html>\n<html lang=\"ca\">\n<head>\n<meta charset=\"utf-8\">\n"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n"
@@ -349,10 +459,16 @@ def page(kind):
             "    <input id=\"file\" type=\"file\" accept=\"" + accept_attr + "\" multiple hidden>\n"
             "  </label>\n"
             "  <div class=\"drop\" id=\"drop\">O arrossega'ls aquí</div>\n\n"
+            "  <div class=\"ask\" id=\"ask\" hidden>\n"
+            "    <p class=\"askq\">On vols desar aquests fitxers?</p>\n"
+            "    <div class=\"asklist\" id=\"asklist\"></div>\n"
+            "    <button class=\"askno\" id=\"askno\" type=\"button\">Deixa-ho estar</button>\n"
+            "  </div>\n\n"
             "  <ul id=\"list\"></ul>\n"
             "  <div class=\"done\" id=\"done\" hidden>Fet, gràcies!<small>" + done_small + "</small></div>\n"
             "  <p class=\"note\">" + note + "</p>\n"
-            "</main>\n<script>\n(function () {\n" + JS_COMMON.replace("ACCEPT", accept_js) +
+            "</main>\n<script>\nvar FOLDERS = " + folders_js + ";\n(function () {\n"
+            + JS_COMMON.replace("ACCEPT", accept_js) +
             "})();\n</script>\n</body>\n</html>\n")
 
 
@@ -848,6 +964,42 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
+    def _existeix(self):
+        """GET /existeix/<token>?dir=&name=&size=: ja hi ha aquest fitxer a la carpeta?
+
+        La pàgina ho pregunta abans de pujar res, per no duplicar material.
+        """
+        u = urllib.parse.urlparse(self.path)
+        parts = [p for p in u.path.strip("/").split("/") if p]
+        if len(parts) != 2 or parts[0] != "existeix":
+            return None
+        tok = read_token()
+        if not tok or not secrets.compare_digest(parts[1], tok):
+            return None
+        q = urllib.parse.parse_qs(u.query)
+
+        def one(key, default=""):
+            return (q.get(key) or [default])[0]
+
+        dest = upload_dir(one("dir"))
+        if dest is None:
+            return {"exists": False, "error": "aquesta carpeta no es pot fer servir"}
+        name = one("name")
+        try:
+            size = int(one("size") or 0)
+        except ValueError:
+            size = 0
+        ext = os.path.splitext(name)[1].lower().lstrip(".")
+        if not ext:
+            return {"exists": False, "name": ""}
+        candidate = final_name(name, ext)
+        p = os.path.join(dest, candidate)
+        mateix = False
+        if os.path.isfile(p):
+            mateix = size <= 0 or os.path.getsize(p) == size
+        return {"exists": bool(mateix), "name": candidate,
+                "bytes": os.path.getsize(p) if os.path.isfile(p) else 0}
+
     def _info(self):
         """GET /info/<token>: versió i carpetes, per comprovar què hi ha posat."""
         u = urllib.parse.urlparse(self.path)
@@ -873,6 +1025,10 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         info = self._info()
         if info is not None:
             self._json(200, info)
+            return
+        existeix = self._existeix()
+        if existeix is not None:
+            self._json(200, existeix)
             return
         kind = self._kind()
         if kind == "fotos":
@@ -1147,6 +1303,7 @@ def main():
         log("baixa:  /baixa/%s  (llista) i /baixa/%s/<nom>  (?dir=fotos-familia)" % (tok, tok))
         log("esborrar: DELETE /baixa/%s/<nom>  (els que han pujat les pàgines)" % tok)
         log("info:   /info/%s" % tok)
+        log("existeix: /existeix/%s?dir=&name=&size=" % tok)
         log("destins: %s" % ", ".join(k for k, _ in UPLOAD_CHOICES))
         log("HEIC: conversors %s" % (", ".join(HEIC_CHAIN) or "CAP (les fotos HEIC no es podran pujar)"))
     else:
