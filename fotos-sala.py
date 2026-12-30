@@ -43,6 +43,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import zipfile
 
 ROOT = os.path.abspath(os.environ.get("FOTOS_ROOT", "/srv/nuvell"))
 PORT_PHOTOS = int(os.environ.get("FOTOS_PORT", "8099"))
@@ -92,6 +93,34 @@ SHOP_FILE = os.environ.get("FOTOS_BOTIGA", os.path.join(os.path.dirname(TOKEN_FI
 SHOP = {}
 SHOP_LOCK = threading.Lock()
 SHOP_PREVIEW_DIR = os.path.join(tempfile.gettempdir(), "sala-botiga-vista")
+# lots: un conjunt de peces (una carpeta, un event) amb el seu propi preu
+LOTS = {}
+
+CLAU_HTML = """<!doctype html><html lang="ca"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Clau de Stripe</title><style>
+body{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:560px;margin:0 auto;padding:40px 20px}h1{font-size:22px;margin:0 0 8px}
+p{color:#9aa0a6;font-size:14px}label{display:block;font-size:13px;color:#9aa0a6;margin:18px 0 6px}
+input{width:100%;box-sizing:border-box;padding:12px;border-radius:12px;border:1px solid #2a2e37;background:#14161b;color:#fff;font:inherit}
+button{margin-top:16px;padding:12px 20px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}
+#st{font-size:14px;margin-top:16px;color:#9aa0a6}.ok{color:#7ee787}
+</style><main><h1>Clau secreta de Stripe</h1>
+<p>Aquesta pàgina desa la clau al servidor de casa (fitxer privat, només el pot llegir el servidor) i crea el webhook de pagaments.</p>
+<p>Pagament activat: <b>__PAGAMENT__</b> · Webhook: <b>__WH__</b></p>
+<label>Clau secreta (sk_live_… o sk_test_…)</label>
+<input id="clau" type="password" autocomplete="off" spellcheck="false" placeholder="sk_live_…">
+<button id="desa">Desa la clau</button><div id="st"></div></main><script>
+const T=__TOK__, ST=document.getElementById("st");
+document.getElementById("desa").onclick=async()=>{ST.textContent="Desant…";ST.className="";
+const r=await fetch("/clau/"+T,{method:"POST",headers:{"Content-Type":"application/json"},
+body:JSON.stringify({clau:document.getElementById("clau").value})});
+const j=await r.json().catch(()=>({}));
+if(!r.ok){ST.textContent=j.error||"No s'ha pogut desar";return}
+ST.className="ok";ST.textContent="Fet. Pagament: "+(j.pagament?"activat":"encara no")+" · webhook: "+(j.webhook||"?")+(j.detall?" ("+j.detall+")":"");
+document.getElementById("clau").value=""};
+</script></html>"""
+
+ADMIN_BOTIGA = '<!doctype html><html lang="ca"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>Botiga</title><style>\nbody{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}\nmain{max-width:860px;margin:0 auto;padding:32px 20px 60px}\nh1{font-size:24px;margin:0 0 6px}h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:#9aa0a6;margin:34px 0 10px}\np.intro{color:#9aa0a6;font-size:14px;margin:0 0 8px}\nlabel{display:block;font-size:13px;color:#9aa0a6;margin:10px 0 4px}\ninput,select{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:12px;border:1px solid #2a2e37;background:#14161b;color:#fff;font:inherit}\n.row{display:flex;gap:12px;flex-wrap:wrap}.row>div{flex:1 1 180px}\nbutton{margin-top:14px;padding:11px 18px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}\nbutton.g{background:transparent;color:#fff;border:1px solid #2a2e37;font-weight:500;margin:0}\nbutton.s{background:#1f6feb;color:#fff;border:0}\nul{list-style:none;padding:0;margin:0}li{border-top:1px solid #1d2027;padding:12px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}\n.u{flex:1 1 200px;color:#8ab4f8;text-decoration:none;word-break:break-all;font-size:14px}\n.m{color:#9aa0a6;font-size:13px}\nli input.et{flex:1 1 200px;width:auto;padding:7px 10px;font-size:14px}\nli input.ep{flex:0 0 90px;width:90px;padding:7px 10px;font-size:14px}\nli button{padding:7px 12px;font-size:14px;margin:0}\n#msg{color:#9aa0a6;font-size:14px;min-height:20px;margin-top:10px}\n.box{border:1px solid #1d2027;border-radius:16px;padding:18px;margin-top:14px;background:#0e1015}\n</style><main>\n<h1>Botiga</h1>\n<p class="intro">Importa una carpeta sencera de cop, o afegeix peces d\'una en una.</p>\n\n<h2>Importa una carpeta</h2>\n<div class="box">\n<label>Carpeta</label><select id="idir">__OPTS__</select>\n<div class="row">\n<div><label>Preu per foto (EUR)</label><input id="ipreu" type="number" min="1" step="1" placeholder="15"></div>\n<div><label>Preu del lot sencer (EUR, opcional)</label><input id="ilot" type="number" min="1" step="1" placeholder="90"></div>\n</div>\n<div class="row">\n<div><label>Títol del lot (opcional)</label><input id="ititol" placeholder="Futsal, final de copa"></div>\n<div><label>Nota (opcional)</label><input id="inota" placeholder="Lliurament en 24 h"></div>\n</div>\n<button id="importa">Importa totes les fotos de la carpeta</button>\n<div id="imsg" class="m"></div>\n</div>\n\n<h2>Afegeix una peça</h2>\n<label>Títol de la peça</label><input id="titol" placeholder="Futsal, final de copa">\n<label>Carpeta</label><select id="dir">__OPTS__</select>\n<label>Fitxer</label><select id="fitxer"><option value="">(tria una carpeta)</option></select>\n<label>Preu (euros)</label><input id="preu" type="number" min="1" step="1" placeholder="25">\n<label>Nota (opcional)</label><input id="nota" placeholder="Original 6000x4000, lliurament en 24 h">\n<button id="fer">Afegeix a la botiga</button><div id="msg"></div>\n\n<h2>Lots</h2><ul id="llista-lots">__LOTS__</ul>\n\n<h2>Peces</h2><ul id="llista">__PECES__</ul>\n</main><script>\nconst T=__TOK__;\nconst M=document.getElementById("msg"), IM=document.getElementById("imsg");\nconst dirs=document.getElementById("dir"),fit=document.getElementById("fitxer");\nconst idir=document.getElementById("idir");\nasync function carrega(){fit.innerHTML="<option>Cargant…</option>";\nconst r=await fetch("/baixa/"+T+"?dir="+encodeURIComponent(dirs.value));\nif(!r.ok){fit.innerHTML="<option>No puc llegir la carpeta</option>";return}\nconst j=await r.json();fit.innerHTML="";\n(j.files||[]).forEach(f=>{const o=document.createElement("option");o.value=f.name;o.textContent=f.name;fit.appendChild(o)})}\ndirs.onchange=carrega;if(dirs.value)carrega();\nif(idir&&dirs.value)idir.value=dirs.value;\n\ndocument.getElementById("fer").onclick=async()=>{M.textContent="Desant…";\nconst b={titol:document.getElementById("titol").value,dir:dirs.value,fitxer:fit.value,\npreu:Number(document.getElementById("preu").value),nota:document.getElementById("nota").value};\nconst r=await fetch("/botiga/"+T,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});\nconst j=await r.json();if(!r.ok){M.textContent=j.error||"No s\'ha pogut desar";return}\nM.textContent="Afegida.";setTimeout(()=>location.reload(),900)};\n\ndocument.getElementById("importa").onclick=async()=>{\nconst b={dir:idir.value,preu:Number(document.getElementById("ipreu").value),\npreu_lot:Number(document.getElementById("ilot").value||0),\ntitol_lot:document.getElementById("ititol").value,\nnota:document.getElementById("inota").value};\nif(!(b.preu>0)){IM.textContent="Posa-hi un preu per foto.";return}\nIM.textContent="Important… pot trigar una mica.";\nconst r=await fetch("/botiga/"+T+"/importa",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});\nconst j=await r.json();if(!r.ok){IM.textContent=j.error||"No s\'ha pogut importar";return}\nIM.textContent="Fet: "+j.creades+" fotos afegides"+(j.repetides?" ("+j.repetides+" ja hi eren)":"")+(j.lot?" · lot "+j.lot:"");\nsetTimeout(()=>location.reload(),1200)};\n\ndocument.querySelectorAll("button[data-del]").forEach(b=>{b.onclick=async()=>{\nawait fetch("/botiga/"+T+"/"+encodeURIComponent(b.dataset.del),{method:"DELETE"});location.reload()}});\ndocument.querySelectorAll("button[data-dellot]").forEach(b=>{b.onclick=async()=>{\nawait fetch("/botiga/"+T+"/lot/"+encodeURIComponent(b.dataset.dellot),{method:"DELETE"});location.reload()}});\ndocument.querySelectorAll("button.s").forEach(b=>{b.onclick=async()=>{\nconst sku=b.dataset.sku;\nconst t=document.querySelector(\'input.et[data-sku="\'+CSS.escape(sku)+\'"]\').value;\nconst p=document.querySelector(\'input.ep[data-sku="\'+CSS.escape(sku)+\'"]\').value;\nconst r=await fetch("/botiga/"+T+"/"+encodeURIComponent(sku),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({titol:t,preu:Number(p)})});\nif(r.ok){b.textContent="Fet";setTimeout(()=>{b.textContent="Desa"},1200)}else{b.textContent="No"}}});\n</script></html>\n'
 
 # ---- cobrament amb Stripe i entrega de l'original ----
 STRIPE_KEY_FILE = os.environ.get("FOTOS_STRIPE_KEY", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-stripe.key"))
@@ -183,19 +212,27 @@ def stripe_sig_ok(payload, header):
 
 
 def shop_load():
+    """Torna les peces i deixa els lots a LOTS (accepta el format vell, pla)."""
+    global LOTS
+    d = {}
     try:
         with open(SHOP_FILE, encoding="utf-8") as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
     except Exception:
-        return {}
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    peces = d.get("peces") if isinstance(d.get("peces"), dict) else d
+    lots = d.get("lots") if isinstance(d.get("lots"), dict) else {}
+    LOTS = dict(lots)
+    return dict(peces)
 
 
 def shop_save():
     try:
         tmp = SHOP_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(SHOP, f, ensure_ascii=False, indent=1)
+            json.dump({"peces": SHOP, "lots": LOTS}, f, ensure_ascii=False, indent=1)
         os.replace(tmp, SHOP_FILE)
     except Exception as e:
         log("botiga: no he pogut desar (%s)" % e)
@@ -386,7 +423,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.10.0"
+SALA_SERVER_VERSION = "2.11.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -1639,11 +1676,15 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         if _dp.startswith("/botiga/"):
             parts = _dp.split("/", 4)
             tok = parts[2] if len(parts) > 2 else ""
-            sku = parts[3] if len(parts) > 3 else ""
+            sku = "/".join(parts[3:]) if len(parts) > 3 else ""
             if not self._main_token_ok(tok):
                 self._json(403, {"error": "cal el token principal"})
                 return
-            self._shop_delete(sku.strip("/"))
+            sku = sku.strip("/")
+            if sku.startswith("lot/"):
+                self._lot_delete(urllib.parse.unquote(sku[4:]))
+                return
+            self._shop_delete(urllib.parse.unquote(sku))
             return
         if _dp.startswith("/galeries/"):
             parts = _dp.split("/", 4)
@@ -2392,19 +2433,89 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         self._json(200, {"ok": bool(had)})
 
     # --- botiga ---
+    def _clau_form(self, tok):
+        doc = (CLAU_HTML.replace("__TOK__", json.dumps(tok))
+               .replace("__PAGAMENT__", "si" if read_secret_file(STRIPE_KEY_FILE) else "no")
+               .replace("__WH__", "si" if read_secret_file(STRIPE_WH_FILE) else "no"))
+        self._gal_send(doc)
+
+    def _clau_set(self, data):
+        d = data or {}
+        clau = str(d.get("clau") or "").strip()
+        if not (clau.startswith("sk_") or clau.startswith("rk_")):
+            self._json(400, {"error": "això no sembla una clau de Stripe (ha de començar per sk_ o rk_)"})
+            return
+        try:
+            os.makedirs(os.path.dirname(STRIPE_KEY_FILE) or ".", exist_ok=True)
+            fd = os.open(STRIPE_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(clau + "\n")
+        except OSError as e:
+            self._json(500, {"error": "no he pogut desar la clau", "detall": str(e)})
+            return
+        out = {"ok": True, "pagament": bool(read_secret_file(STRIPE_KEY_FILE))}
+        out.update(self._stripe_setup_webhook())
+        log("stripe: clau desada · webhook %s" % out.get("webhook", "?"))
+        self._json(200, out)
+
+    def _wh_save(self, sec):
+        try:
+            fd = os.open(STRIPE_WH_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(str(sec).strip() + "\n")
+            return True
+        except OSError as e:
+            log("stripe: no he pogut desar el secret del webhook (%s)" % e)
+            return False
+
+    def _stripe_setup_webhook(self):
+        """Crea (o recupera) el webhook de Stripe i en desa el secret."""
+        url = self._base_url().rstrip("/") + "/compra/webhook"
+        data, err = stripe_api("/webhook_endpoints", method="GET")
+        if isinstance(data, dict):
+            for ep in (data.get("data") or []):
+                if (ep.get("url") or "").rstrip("/") == url:
+                    if ep.get("secret"):
+                        self._wh_save(ep["secret"])
+                        return {"webhook": "ja hi era", "url": url}
+                    try:
+                        stripe_api("/webhook_endpoints/" + urllib.parse.quote(ep.get("id") or ""), method="DELETE")
+                    except Exception:
+                        pass
+        params = [("url", url), ("description", "Botiga de la sala")]
+        for i, ev in enumerate(("checkout.session.completed", "checkout.session.async_payment_succeeded")):
+            params.append(("enabled_events[%d]" % i, ev))
+        data, err = stripe_api("/webhook_endpoints", params)
+        if isinstance(data, dict) and data.get("secret"):
+            self._wh_save(data["secret"])
+            return {"webhook": "creat", "url": url}
+        return {"webhook": "pendent", "url": url, "detall": err or "Stripe no ha tornat el secret"}
+
     def _shop_public(self):
-        out = []
         with SHOP_LOCK:
             items = list(SHOP.items())
+            lots = dict(LOTS)
+        out = []
         for sku, it in sorted(items, key=lambda kv: kv[1].get("created", 0)):
             if it.get("amagat"):
                 continue
             out.append({
                 "sku": sku, "titol": it.get("titol", ""), "preu": it.get("preu", 0),
                 "moneda": it.get("moneda", "EUR"), "nota": it.get("nota", ""),
+                "lot": it.get("lot", ""),
                 "vista": self._base_url() + "/botiga/" + urllib.parse.quote(sku) + "/vista",
             })
-        self._json(200, {"peces": out, "pagament": bool(read_secret_file(STRIPE_KEY_FILE))})
+        lots_out = []
+        for lid, lt in sorted(lots.items(), key=lambda kv: kv[1].get("created", 0)):
+            peces = [p for p in out if p.get("lot") == lid]
+            if not peces or int(lt.get("preu") or 0) <= 0:
+                continue
+            lots_out.append({"id": lid, "titol": lt.get("titol") or lid,
+                             "preu": int(lt.get("preu") or 0), "moneda": lt.get("moneda", "EUR"),
+                             "carpeta": lt.get("carpeta", ""), "nota": lt.get("nota", ""),
+                             "compt": len(peces), "mostra": [p["vista"] for p in peces[:4]]})
+        self._json(200, {"peces": out, "lots": lots_out,
+                         "pagament": bool(read_secret_file(STRIPE_KEY_FILE))})
 
     def _shop_item_file(self, it):
         base = safe_path(it.get("dir", ""))
@@ -2451,52 +2562,38 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         opts = "".join('<option value="%s">%s</option>' % (html.escape(d), html.escape(d)) for d in dirs)
         with SHOP_LOCK:
             items = sorted(SHOP.items(), key=lambda kv: kv[1].get("created", 0), reverse=True)
+            lots = sorted(LOTS.items(), key=lambda kv: kv[1].get("created", 0), reverse=True)
         rows = []
         for sku, it in items:
-            preu = "%.2f %s" % ((it.get("preu") or 0) / 100.0, it.get("moneda", "EUR"))
-            rows.append('<li><a class="u" href="/botiga/%s/vista" target="_blank">%s</a>'
-                        '<span class="m">%s · %s · %s</span>'
+            preu = "%.2f" % ((it.get("preu") or 0) / 100.0)
+            compta = sum(1 for v in SHOP.values() if v.get("lot") and v.get("lot") == it.get("lot"))
+            extra = ""
+            if it.get("lot"):
+                lt = LOTS.get(it.get("lot")) or {}
+                extra = " · lot: %s (%d)" % (lt.get("titol") or it.get("lot"), compta)
+            rows.append('<li data-sku="%s"><a class="u" href="/botiga/%s/vista" target="_blank">%s</a>'
+                        '<span class="m">%s · %s%s</span>'
+                        '<input class="et" data-sku="%s" value="%s" title="Títol">'
+                        '<input class="ep" data-sku="%s" type="number" min="1" step="1" value="%s" title="Preu (EUR)">'
+                        '<button class="g s" data-sku="%s">Desa</button>'
                         '<button class="g" data-del="%s">Treu</button></li>'
-                        % (html.escape(sku), html.escape(it.get("titol") or sku), html.escape(preu),
-                           html.escape(it.get("dir") or ""), html.escape(it.get("fitxer") or ""), html.escape(sku)))
-        doc = ('<!doctype html><html lang="ca"><meta charset="utf-8">'
-               '<meta name="viewport" content="width=device-width,initial-scale=1">'
-               '<title>Botiga</title><style>'
-               'body{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}'
-               'main{max-width:820px;margin:0 auto;padding:32px 20px 60px}'
-               'h1{font-size:24px;margin:0 0 18px}h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:#9aa0a6;margin:28px 0 10px}'
-               'label{display:block;font-size:13px;color:#9aa0a6;margin:10px 0 4px}'
-               'input,select{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:12px;border:1px solid #2a2e37;background:#14161b;color:#fff;font:inherit}'
-               'button{margin-top:14px;padding:11px 18px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}'
-               'button.g{background:transparent;color:#fff;border:1px solid #2a2e37;font-weight:500;margin:0}'
-               'ul{list-style:none;padding:0;margin:0}li{border-top:1px solid #1d2027;padding:12px 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap}'
-               '.u{flex:1 1 240px;color:#8ab4f8;text-decoration:none;word-break:break-all;font-size:14px}'
-               '.m{color:#9aa0a6;font-size:13px}#msg{color:#9aa0a6;font-size:14px;min-height:20px;margin-top:10px}'
-               '</style><main><h1>Botiga</h1>'
-               '<label>Títol de la peça</label><input id="titol" placeholder="Futsal, final de copa">'
-               '<label>Carpeta</label><select id="dir">' + opts + '</select>'
-               '<label>Fitxer</label><select id="fitxer"><option value="">(tria una carpeta)</option></select>'
-               '<label>Preu (euros)</label><input id="preu" type="number" min="1" step="1" placeholder="25">'
-               '<label>Nota (opcional)</label><input id="nota" placeholder="Original 6000x4000, lliurament en 24 h">'
-               '<button id="fer">Afegeix a la botiga</button><div id="msg"></div>'
-               '<h2>Peces</h2><ul id="llista">' + ("".join(rows) or '<li class="m">Encara no hi ha cap peça.</li>') + '</ul></main><script>'
-               'const T=' + json.dumps(tok) + ';const M=document.getElementById("msg");'
-               'const dirs=document.getElementById("dir"),fit=document.getElementById("fitxer");'
-               'async function carrega(){fit.innerHTML="<option>Cargant…</option>";'
-               'const r=await fetch("/baixa/"+T+"?dir="+encodeURIComponent(dirs.value));'
-               'if(!r.ok){fit.innerHTML="<option>No puc llegir la carpeta</option>";return}'
-               'const j=await r.json();fit.innerHTML="";'
-               '(j.files||[]).forEach(f=>{const o=document.createElement("option");o.value=f.name;o.textContent=f.name;fit.appendChild(o)})}'
-               'dirs.onchange=carrega;if(dirs.value)carrega();'
-               'document.getElementById("fer").onclick=async()=>{M.textContent="Desant…";'
-               'const b={titol:document.getElementById("titol").value,dir:dirs.value,fitxer:fit.value,'
-               'preu:Number(document.getElementById("preu").value),nota:document.getElementById("nota").value};'
-               'const r=await fetch("/botiga/"+T,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});'
-               'const j=await r.json();if(!r.ok){M.textContent=j.error||"No s\'ha pogut desar";return}'
-               'M.textContent="Afegida.";setTimeout(()=>location.reload(),900)};'
-               'document.querySelectorAll("button[data-del]").forEach(b=>{b.onclick=async()=>{'
-               'await fetch("/botiga/"+T+"/"+encodeURIComponent(b.dataset.del),{method:"DELETE"});location.reload()}});'
-               '</script></html>')
+                        % (html.escape(sku), html.escape(sku), html.escape(it.get("titol") or sku),
+                           html.escape(preu + " EUR"), html.escape(it.get("dir") or ""),
+                           html.escape(it.get("fitxer") or ""), extra,
+                           html.escape(sku), html.escape(it.get("titol") or ""),
+                           html.escape(sku), html.escape(preu), html.escape(sku), html.escape(sku)))
+        lrows = []
+        for lid, lt in lots:
+            n = sum(1 for v in SHOP.values() if v.get("lot") == lid)
+            lrows.append('<li><span class="u">%s</span><span class="m">%s · %d fotos · lot %.2f EUR</span>'
+                         '<button class="g" data-dellot="%s">Treu el lot</button></li>'
+                         % (html.escape(lt.get("titol") or lid), html.escape(lt.get("carpeta") or ""),
+                            n, (lt.get("preu") or 0) / 100.0, html.escape(lid)))
+        doc = (ADMIN_BOTIGA
+               .replace("__TOK__", json.dumps(tok))
+               .replace("__OPTS__", opts)
+               .replace("__PECES__", "".join(rows) or '<li class="m">Encara no hi ha cap peça.</li>')
+               .replace("__LOTS__", "".join(lrows) or '<li class="m">Encara no hi ha cap lot.</li>'))
         self._gal_send(doc)
 
     def _shop_create(self, data):
@@ -2535,7 +2632,8 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 i += 1
             SHOP[sku] = {"titol": titol, "dir": rel, "fitxer": name, "preu": preu,
                          "moneda": "EUR", "nota": str(d.get("nota") or "")[:200],
-                         "created": int(now), "amagat": False}
+                         "created": int(now), "amagat": False,
+                         "lot": str(d.get("lot") or "")[:60]}
             shop_save()
         self._json(200, {"sku": sku, "vista": self._base_url() + "/botiga/" + sku + "/vista"})
 
@@ -2546,18 +2644,159 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 shop_save()
         self._json(200, {"ok": bool(had)})
 
+    def _shop_edit(self, sku, data):
+        d = data or {}
+        with SHOP_LOCK:
+            it = SHOP.get(sku)
+            if not it:
+                self._json(404, {"error": "aquesta peça no existeix"})
+                return
+            t = str(d.get("titol") or "").strip()[:120]
+            if t:
+                it["titol"] = t
+            if "preu" in d:
+                try:
+                    p = int(round(float(d.get("preu") or 0) * 100))
+                except Exception:
+                    p = 0
+                if p > 0:
+                    it["preu"] = p
+            if "nota" in d:
+                it["nota"] = str(d.get("nota") or "")[:200]
+            if "amagat" in d:
+                it["amagat"] = bool(d.get("amagat"))
+            shop_save()
+            out = dict(it)
+        self._json(200, {"ok": True, "peca": out})
+
+    def _titol_de_fitxer(self, nom, prefix=""):
+        base = os.path.splitext(str(nom))[0]
+        base = re.sub(r"[_\-]+", " ", base).strip()
+        base = re.sub(r"\s+", " ", base)
+        if not base:
+            base = "Foto"
+        elif re.fullmatch(r"\d+", base):
+            base = "Foto " + base
+        base = base[:1].upper() + base[1:]
+        return base[:120]
+
+    def _lot_delete(self, lid):
+        with SHOP_LOCK:
+            had = LOTS.pop(lid, None)
+            for it in SHOP.values():
+                if it.get("lot") == lid:
+                    it["lot"] = ""
+            if had:
+                shop_save()
+        self._json(200, {"ok": bool(had)})
+
+    def _shop_importa(self, data):
+        """Importa de cop totes les fotos d'una carpeta com a peces de la botiga."""
+        d = data or {}
+        got = self._share_dir_ok(d.get("dir"))
+        if not got:
+            self._json(400, {"error": "aquesta carpeta no es pot fer servir"})
+            return
+        rel, base = got
+        try:
+            preu = int(round(float(d.get("preu") or 0) * 100))
+        except Exception:
+            preu = 0
+        if preu <= 0:
+            self._json(400, {"error": "posa-hi un preu per foto"})
+            return
+        try:
+            preu_lot = int(round(float(d.get("preu_lot") or 0) * 100))
+        except Exception:
+            preu_lot = 0
+        if preu_lot < 0:
+            preu_lot = 0
+        titol_lot = str(d.get("titol_lot") or "").strip()[:120] or rel.split("/")[-1]
+        nota = str(d.get("nota") or "")[:200]
+        try:
+            noms = sorted(n for n in os.listdir(base)
+                          if not n.startswith(".") and n.lower().endswith(IMG_EXT)
+                          and os.path.isfile(os.path.join(base, n)))
+        except OSError:
+            self._json(400, {"error": "no puc llegir aquesta carpeta"})
+            return
+        if not noms:
+            self._json(400, {"error": "aquesta carpeta no té cap foto"})
+            return
+        if len(noms) > 300:
+            self._json(400, {"error": "hi ha massa fotos de cop (màxim 300); tria una subcarpeta"})
+            return
+        now = time.time()
+        creades = []
+        repetides = 0
+        with SHOP_LOCK:
+            ja = set(str(v.get("fitxer") or "") for v in SHOP.values() if v.get("dir") == rel)
+            lotid = ""
+            if preu_lot > 0:
+                lotid = re.sub(r"[^a-z0-9]+", "-", titol_lot.lower())[:40].strip("-") or "lot"
+                b = lotid
+                i = 2
+                while lotid in LOTS and LOTS[lotid].get("carpeta") != rel:
+                    lotid = "%s-%d" % (b, i)
+                    i += 1
+                LOTS[lotid] = {"titol": titol_lot, "carpeta": rel, "preu": preu_lot,
+                               "moneda": "EUR", "nota": nota, "created": int(now)}
+            for n in noms:
+                if n in ja:
+                    repetides += 1
+                    continue
+                titol = self._titol_de_fitxer(n, titol_lot)
+                sku = re.sub(r"[^a-z0-9]+", "-", (titol_lot + "-" + titol).lower())[:48].strip("-") or "peca"
+                b = sku
+                i = 2
+                while sku in SHOP:
+                    sku = "%s-%d" % (b, i)
+                    i += 1
+                now += 0.001
+                SHOP[sku] = {"titol": titol, "dir": rel, "fitxer": n, "preu": preu,
+                             "moneda": "EUR", "nota": nota, "created": int(now),
+                             "amagat": False, "lot": lotid}
+                creades.append(sku)
+            shop_save()
+        log("botiga: importades %d fotos de %s (lot %s)" % (len(creades), rel, lotid or "-"))
+        self._json(200, {"ok": True, "creades": len(creades), "repetides": repetides,
+                         "lot": lotid, "carpeta": rel})
+
     # --- cobrament i entrega ---
-    def _entrega_new(self, sku, email="", sessio=""):
+    def _entrega_new(self, sku, email="", sessio="", lot=""):
         tok = secrets.token_urlsafe(24)
         now = time.time()
         with PURCHASES_LOCK:
-            PURCHASES[tok] = {"sku": sku, "email": email[:200], "sessio": sessio,
+            PURCHASES[tok] = {"sku": sku, "lot": lot, "email": email[:200], "sessio": sessio,
                               "created": int(now), "expires": int(now + ENTREGA_DAYS * 86400), "baixades": 0}
             purchases_save()
         return tok
 
     def _entrega_url(self, tok):
         return self._base_url() + "/c/" + tok
+
+    def _entrega_peces(self, e):
+        with SHOP_LOCK:
+            if e.get("lot"):
+                return [(k, dict(v)) for k, v in sorted(SHOP.items(), key=lambda kv: kv[1].get("created", 0))
+                        if v.get("lot") == e.get("lot") and not v.get("amagat")]
+            it = SHOP.get(e.get("sku"))
+            return [(e.get("sku"), dict(it))] if it else []
+
+    def _entrega_limit(self, e):
+        if e.get("lot"):
+            return max(ENTREGA_MAX, 5 * max(1, len(self._entrega_peces(e))))
+        return ENTREGA_MAX
+
+    def _entrega_path(self, it):
+        base = safe_path(it.get("dir", ""))
+        name = str(it.get("fitxer", ""))
+        if base is None or not name or name != os.path.basename(name):
+            return None
+        p = os.path.join(base, name)
+        if os.path.dirname(p) != base or not os.path.isfile(p):
+            return None
+        return p
 
     def _entrega_get(self, tok):
         now = time.time()
@@ -2569,42 +2808,64 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         if e.get("expires", 0) < now:
             self._gal_msg("Enllaç caducat", "Aquest enllaç de descàrrega ja ha caducat.", 410)
             return
-        if e.get("baixades", 0) >= ENTREGA_MAX:
-            self._gal_msg("Enllaç esgotat", "Aquest enllaç ja s'ha fet servir el nombre màxim de vegades.", 410)
+        limit = self._entrega_limit(e)
+        if e.get("baixades", 0) >= limit:
+            self._gal_msg("Enllaç esgotat", "Aquest enllaç ja ha fet servir el nombre màxim de descàrregues.", 410)
             return
-        with SHOP_LOCK:
-            it = dict(SHOP.get(e.get("sku")) or {})
-        titol = it.get("titol") or e.get("sku") or "la teva foto"
-        doc = (self._gal_head("La teva foto")
-               + '<h1>%s</h1><p class="sub">Gràcies per la compra. Descarrega el fitxer original aquí sota. '
-                 'L\'enllaç és personal, funciona fins al %s i admet fins a %d descàrregues.</p>'
-                 % (html.escape(titol), html.escape(time.strftime("%d/%m/%Y", time.localtime(e.get("expires", 0)))), ENTREGA_MAX)
-               + '<p><a class="dl" style="display:inline-block;padding:14px 22px;border-radius:12px;background:#fff;color:#0a0a0a;font-weight:600" '
-                 'href="/c/%s/baixa">Descarrega l\'original</a></p></main></html>' % urllib.parse.quote(tok))
-        self._gal_send(doc)
+        peces = self._entrega_peces(e)
+        if not peces:
+            self._gal_msg("Res a descarregar", "Aquest enllaç no té cap fitxer associat.", 404)
+            return
+        data_txt = html.escape(time.strftime("%d/%m/%Y", time.localtime(e.get("expires", 0))))
+        cap = '<p class="sub">Gràcies per la compra. L\'enllaç és personal, funciona fins al %s i admet fins a %d descàrregues.</p>' % (data_txt, limit)
+        if e.get("lot"):
+            with SHOP_LOCK:
+                lt = dict(LOTS.get(e.get("lot")) or {})
+            titol = lt.get("titol") or "el teu lot"
+            files = []
+            for sku, it in peces:
+                files.append('<li style="border-top:1px solid #1d2027;padding:10px 0">'
+                             '<a style="color:#8ab4f8;text-decoration:none" href="/c/%s/baixa?sku=%s">%s</a></li>'
+                             % (urllib.parse.quote(tok), urllib.parse.quote(sku),
+                                html.escape(it.get("titol") or it.get("fitxer") or sku)))
+            cos = ('<h1>%s</h1>%s'
+                   '<p><a class="dl" style="display:inline-block;padding:14px 22px;border-radius:12px;background:#fff;color:#0a0a0a;font-weight:600" '
+                   'href="/c/%s/zip">Descarrega-ho tot (ZIP)</a></p>'
+                   '<p class="sub" style="margin-top:18px">O una per una:</p><ul style="list-style:none;padding:0;margin:0">%s</ul>'
+                   % (html.escape(titol), cap, urllib.parse.quote(tok), "".join(files)))
+        else:
+            titol = peces[0][1].get("titol") or e.get("sku") or "la teva foto"
+            cos = ('<h1>%s</h1>%s'
+                   '<p><a class="dl" style="display:inline-block;padding:14px 22px;border-radius:12px;background:#fff;color:#0a0a0a;font-weight:600" '
+                   'href="/c/%s/baixa">Descarrega l\'original</a></p>'
+                   % (html.escape(titol), cap, urllib.parse.quote(tok)))
+        self._gal_send(self._gal_head("La teva foto") + cos + "</main></html>")
 
-    def _entrega_file(self, tok):
+    def _entrega_file(self, tok, sku=""):
         now = time.time()
         with PURCHASES_LOCK:
             e = dict(PURCHASES.get(tok) or {})
-        if not e or e.get("expires", 0) < now or e.get("baixades", 0) >= ENTREGA_MAX:
+        if not e or e.get("expires", 0) < now or e.get("baixades", 0) >= self._entrega_limit(e):
             self.send_error(410)
             return
-        with SHOP_LOCK:
-            it = dict(SHOP.get(e.get("sku")) or {})
-        base = safe_path(it.get("dir", ""))
-        name = str(it.get("fitxer", ""))
-        if base is None or not name or name != os.path.basename(name):
-            self.send_error(404)
-            return
-        src = os.path.join(base, name)
-        if os.path.dirname(src) != base or not os.path.isfile(src):
+        peces = self._entrega_peces(e)
+        tria = None
+        if e.get("lot"):
+            for k, it in peces:
+                if k == sku:
+                    tria = it
+                    break
+        elif peces:
+            tria = peces[0][1]
+        src = self._entrega_path(tria) if tria else None
+        if not src:
             self.send_error(404)
             return
         with PURCHASES_LOCK:
             if tok in PURCHASES:
                 PURCHASES[tok]["baixades"] = int(PURCHASES[tok].get("baixades", 0)) + 1
                 purchases_save()
+        name = os.path.basename(src)
         try:
             size = os.path.getsize(src)
             with open(src, "rb") as f:
@@ -2617,6 +2878,55 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 shutil.copyfileobj(f, self.wfile)
         except OSError:
             pass
+
+    def _entrega_zip(self, tok):
+        now = time.time()
+        with PURCHASES_LOCK:
+            e = dict(PURCHASES.get(tok) or {})
+        if not e or e.get("expires", 0) < now or e.get("baixades", 0) >= self._entrega_limit(e):
+            self.send_error(410)
+            return
+        files = []
+        for k, it in self._entrega_peces(e):
+            p = self._entrega_path(it)
+            if p:
+                files.append(p)
+        if not files:
+            self.send_error(404)
+            return
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix="sala-entrega-", suffix=".zip")
+            os.close(fd)
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+                for p in files:
+                    z.write(p, arcname=os.path.basename(p))
+            with PURCHASES_LOCK:
+                if tok in PURCHASES:
+                    PURCHASES[tok]["baixades"] = int(PURCHASES[tok].get("baixades", 0)) + 1
+                    purchases_save()
+            size = os.path.getsize(tmp)
+            nom = "fotos-sala.zip"
+            with SHOP_LOCK:
+                lt = dict(LOTS.get(e.get("lot")) or {})
+            if lt.get("titol"):
+                nom = re.sub(r"[^A-Za-z0-9._-]+", "-", lt["titol"]).strip("-")[:60] + ".zip"
+            with open(tmp, "rb") as f:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", 'attachment; filename="%s"' % nom)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile)
+        except OSError:
+            pass
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     def _compra_paga(self, sku):
         with SHOP_LOCK:
@@ -2644,6 +2954,34 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             return
         self._json(200, {"url": data.get("url"), "sessio": data.get("id")})
 
+    def _lot_paga(self, lid):
+        with SHOP_LOCK:
+            lt = dict(LOTS.get(lid) or {})
+            peces = [dict(v) for v in SHOP.values() if v.get("lot") == lid and not v.get("amagat")]
+        if not lt or not peces or int(lt.get("preu") or 0) <= 0:
+            self._json(404, {"error": "aquest lot no es pot comprar"})
+            return
+        params = [
+            ("mode", "payment"),
+            ("success_url", SHOP_SITE + "/compra.html?session_id={CHECKOUT_SESSION_ID}"),
+            ("cancel_url", SHOP_SITE + "/#botiga"),
+            ("line_items[0][quantity]", "1"),
+            ("line_items[0][price_data][currency]", (lt.get("moneda") or "EUR").lower()),
+            ("line_items[0][price_data][unit_amount]", str(int(lt.get("preu") or 0))),
+            ("line_items[0][price_data][product_data][name]",
+             "%s (%d fotos)" % (lt.get("titol") or lid, len(peces))),
+            ("metadata[lot]", lid),
+            ("payment_intent_data[metadata][lot]", lid),
+        ]
+        if lt.get("nota"):
+            params.append(("line_items[0][price_data][product_data][description]", lt["nota"]))
+        data, err = stripe_api("/checkout/sessions", params)
+        if not data:
+            log("compra: Stripe ha fallat al lot %s (%s)" % (lid, err))
+            self._json(502, {"error": "no he pogut obrir el pagament", "detall": err})
+            return
+        self._json(200, {"url": data.get("url"), "sessio": data.get("id")})
+
     def _compra_webhook(self, raw, sig):
         if not stripe_sig_ok(raw, sig):
             self._json(400, {"error": "signatura no vàlida"})
@@ -2657,21 +2995,23 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         obj = ((ev.get("data") or {}).get("object") or {})
         if tipus in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
             if (obj.get("payment_status") or "") in ("paid", "no_payment_required"):
-                sku = ((obj.get("metadata") or {}).get("sku") or "")
+                meta = (obj.get("metadata") or {})
+                sku = meta.get("sku") or ""
+                lot = meta.get("lot") or ""
                 email = ((obj.get("customer_details") or {}).get("email") or obj.get("customer_email") or "")
                 sid = obj.get("id") or ""
                 with PURCHASES_LOCK:
                     ja = any(v.get("sessio") == sid for v in PURCHASES.values())
-                if sku and not ja:
-                    self._entrega_new(sku, email, sid)
-                    log("compra: pagada %s (%s)" % (sku, email))
+                if (sku or lot) and not ja:
+                    self._entrega_new(sku, email, sid, lot=lot)
+                    log("compra: pagada %s (%s)" % (sku or ("lot " + lot), email))
         self._json(200, {"ok": True})
 
     def _compra_entrega(self, sid):
         with PURCHASES_LOCK:
             for tok, v in PURCHASES.items():
                 if v.get("sessio") == sid:
-                    self._json(200, {"url": self._entrega_url(tok), "sku": v.get("sku")})
+                    self._json(200, {"url": self._entrega_url(tok), "sku": v.get("sku") or v.get("lot")})
                     return
         data, err = stripe_api("/checkout/sessions/" + urllib.parse.quote(sid), method="GET")
         if not data:
@@ -2680,10 +3020,12 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         if (data.get("payment_status") or "") != "paid":
             self._json(409, {"error": "el pagament encara no consta com a fet"})
             return
-        sku = ((data.get("metadata") or {}).get("sku") or "")
+        meta = (data.get("metadata") or {})
+        sku = meta.get("sku") or ""
+        lot = meta.get("lot") or ""
         email = ((data.get("customer_details") or {}).get("email") or "")
-        tok = self._entrega_new(sku, email, sid)
-        self._json(200, {"url": self._entrega_url(tok), "sku": sku})
+        tok = self._entrega_new(sku, email, sid, lot=lot)
+        self._json(200, {"url": self._entrega_url(tok), "sku": sku or lot})
 
     def do_GET(self):
         _p = urllib.parse.urlparse(self.path).path
@@ -2714,10 +3056,20 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             parts = _p.split("/", 4)
             tok = parts[2].strip("/") if len(parts) > 2 else ""
             rest = parts[3].strip("/") if len(parts) > 3 else ""
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if rest == "baixa":
-                self._entrega_file(tok)
+                self._entrega_file(tok, (q.get("sku") or [""])[0])
+            elif rest == "zip":
+                self._entrega_zip(tok)
             else:
                 self._entrega_get(tok)
+            return
+        if _p.startswith("/clau/"):
+            tok = _p.split("/", 3)[2].strip("/")
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            self._clau_form(tok)
             return
         if _p.startswith("/compra/") and _p.rstrip("/").endswith("/entrega"):
             sid = _p.split("/")[2].strip("/")
@@ -2924,22 +3276,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             slug = _pp.split("/")[2].strip("/")
             self._gal_login_post(slug, raw)
             return
-        if _pp.startswith("/compra/"):
-            rest = _pp[len("/compra/"):].strip("/")
-            if rest == "webhook":
-                try:
-                    n = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    n = 0
-                raw = self.rfile.read(min(n, 512 * 1024)) if n > 0 else b""
-                self._compra_webhook(raw, self.headers.get("Stripe-Signature"))
-                return
-            if rest.endswith("/paga"):
-                self._compra_paga(rest[:-5].strip("/"))
-                return
-            self._json(404, {"error": "no hi és"})
-            return
-        if _pp.startswith("/botiga/"):
+        if _pp.startswith("/clau/"):
             tok = _pp.split("/", 3)[2].strip("/")
             if not self._main_token_ok(tok):
                 self._json(403, {"error": "cal el token principal"})
@@ -2953,6 +3290,50 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 data = json.loads(raw.decode() or "{}")
             except Exception:
                 self._json(400, {"error": "json no vàlid"})
+                return
+            self._clau_set(data)
+            return
+        if _pp.startswith("/compra/"):
+            rest = _pp[len("/compra/"):].strip("/")
+            if rest == "webhook":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    n = 0
+                raw = self.rfile.read(min(n, 512 * 1024)) if n > 0 else b""
+                self._compra_webhook(raw, self.headers.get("Stripe-Signature"))
+                return
+            if rest.endswith("/paga"):
+                qui = rest[:-5].strip("/")
+                if qui.startswith("lot/"):
+                    self._lot_paga(qui[4:].strip("/"))
+                else:
+                    self._compra_paga(qui)
+                return
+            self._json(404, {"error": "no hi és"})
+            return
+        if _pp.startswith("/botiga/"):
+            _parts = _pp.split("/", 4)
+            tok = _parts[2].strip("/") if len(_parts) > 2 else ""
+            _rest = _parts[3].strip("/") if len(_parts) > 3 else ""
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(min(n, 16 * 1024)) if n > 0 else b"{}"
+            try:
+                data = json.loads(raw.decode() or "{}")
+            except Exception:
+                self._json(400, {"error": "json no vàlid"})
+                return
+            if _rest == "importa":
+                self._shop_importa(data)
+                return
+            if _rest:
+                self._shop_edit(urllib.parse.unquote(_rest), data)
                 return
             self._shop_create(data)
             return
