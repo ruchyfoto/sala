@@ -29,7 +29,10 @@ import re
 import secrets
 import shutil
 import signal
+import ast
+import urllib.request
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -55,7 +58,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.1.0"
+SALA_SERVER_VERSION = "2.2.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -72,6 +75,11 @@ UPLOAD_DIRS = set(k for k, _ in UPLOAD_CHOICES)
 
 # RAW de càmera: es desen tal com arriben, sense convertir.
 RAW_EXT = ("arw", "cr2", "cr3", "nef", "dng", "raf", "orf", "rw2", "srw", "pef")
+
+# D'on es baixa la versió nova quan algú prem "actualitza" a la pàgina.
+# És una adreça fixa: res del que arribi per la xarxa no pot triar-ne una altra.
+RAW_BASE = os.environ.get("FOTOS_RAW", "https://raw.githubusercontent.com/ruchyfoto/sala/main")
+COMMITS_API = "https://api.github.com/repos/ruchyfoto/sala/commits?path=fotos-sala.py&per_page=1"
 
 
 def log(msg):
@@ -187,6 +195,11 @@ CSS = """
   .fbtn:active{transform:scale(.99)}
   .askno{width:100%;margin-top:10px;background:none;border:0;color:rgba(255,255,255,.45);
     font-size:14px;font-family:inherit;padding:8px;cursor:pointer}
+  .upd{margin-top:26px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .upd button{background:none;border:1px solid rgba(255,255,255,.18);color:rgba(255,255,255,.55);
+    border-radius:10px;padding:8px 12px;font-size:13px;font-family:inherit;cursor:pointer}
+  .upd button:disabled{opacity:.5}
+  .upd span{font-size:12px;color:rgba(255,255,255,.45)}
   li.skip .st{color:#fbbf24}
   li.skip .bar i{background:#fbbf24;width:100%}
 """
@@ -411,6 +424,60 @@ JS_COMMON = """
   drop.addEventListener('drop', function (e) {
     if (e.dataTransfer && e.dataTransfer.files) handle(e.dataTransfer.files);
   });
+
+  var upd = document.getElementById('upd');
+  var updMsg = document.getElementById('updmsg');
+  if (upd) upd.addEventListener('click', function () {
+    if (running > 0 || queue.length) {
+      updMsg.textContent = 'espera que s\'acabin les pujades';
+      return;
+    }
+    upd.disabled = true;
+    updMsg.textContent = 'mirant si hi ha versió nova...';
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '/actualitza/' + encodeURIComponent(token()), true);
+    xhr.timeout = 60000;
+    xhr.onload = function () {
+      var j = {};
+      try { j = JSON.parse(xhr.responseText) || {}; } catch (e) {}
+      if (xhr.status === 200 && j.ja_hi_es) {
+        updMsg.textContent = 'ja tens la última (' + j.version + ')';
+        upd.disabled = false;
+        return;
+      }
+      if (xhr.status === 200 && j.reiniciant) {
+        updMsg.textContent = 'actualitzant a la ' + j.a + '...';
+        var voltes = 0;
+        var t = setInterval(function () {
+          voltes++;
+          var q = new XMLHttpRequest();
+          q.open('GET', '/info/' + encodeURIComponent(token()) + '?ts=' + Date.now(), true);
+          q.onload = function () {
+            var k = {};
+            try { k = JSON.parse(q.responseText) || {}; } catch (e) {}
+            if (k.version === j.a) {
+              clearInterval(t);
+              updMsg.textContent = 'fet: versió ' + k.version;
+              setTimeout(function () { location.reload(); }, 900);
+            }
+          };
+          if (voltes > 30) {
+            clearInterval(t);
+            updMsg.textContent = 'no ha tornat a respondre; recarrega la pàgina';
+            upd.disabled = false;
+          }
+        }, 2000);
+        return;
+      }
+      updMsg.textContent = (j.error || ('error ' + xhr.status));
+      upd.disabled = false;
+    };
+    xhr.onerror = xhr.ontimeout = function () {
+      updMsg.textContent = 'no s\'ha pogut demanar la actualització';
+      upd.disabled = false;
+    };
+    xhr.send();
+  });
 """
 
 
@@ -467,6 +534,8 @@ def page(kind):
             "  <ul id=\"list\"></ul>\n"
             "  <div class=\"done\" id=\"done\" hidden>Fet, gràcies!<small>" + done_small + "</small></div>\n"
             "  <p class=\"note\">" + note + "</p>\n"
+            "  <p class=\"upd\"><button id=\"upd\" type=\"button\">Actualitza el servidor</button>"
+            "<span id=\"updmsg\"></span></p>\n"
             "</main>\n<script>\nvar FOLDERS = " + folders_js + ";\n(function () {\n"
             + JS_COMMON.replace("ACCEPT", accept_js) +
             "})();\n</script>\n</body>\n</html>\n")
@@ -705,6 +774,86 @@ def convert_heic(src, dst):
             pass
         log("conversor %s ha donat un fitxer que no és JPEG" % conv)
     return False
+
+
+def version_in(text):
+    for line in text.splitlines():
+        if line.startswith("SALA_SERVER_VERSION"):
+            parts = line.split('"')
+            if len(parts) >= 3:
+                return parts[1]
+    return ""
+
+
+def is_newer(a, b):
+    def tup(v):
+        return tuple(int(x) for x in str(v).split(".") if x.isdigit())
+    try:
+        return tup(a) > tup(b)
+    except Exception:
+        return False
+
+
+def validate_server_text(text):
+    """Comprova que el que ens ha arribat és el servidor i que no és escombraria."""
+    ast.parse(text)
+    for marker in ("SALA_SERVER_VERSION", "def do_POST", "UPLOAD_CHOICES", "existeix"):
+        if marker not in text:
+            raise ValueError("hi falta %s" % marker)
+    return version_in(text)
+
+
+def fetch_published_server():
+    """Baixa el servidor publicat. Retorna (text, versió). Pot llençar."""
+    text = ""
+    url = RAW_BASE.rstrip("/") + "/fotos-sala.py"
+    if url.startswith("http"):
+        url += "?ts=%d" % int(time.time())
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            text = r.read().decode("utf-8", "replace")
+    except Exception as e:
+        log("no s'ha pogut baixar de %s: %s" % (RAW_BASE, e))
+    vers = ""
+    try:
+        vers = validate_server_text(text) if text else ""
+    except Exception as e:
+        log("el que ha arribat no val: %s" % e)
+        vers = ""
+    if vers and is_newer(vers, SALA_SERVER_VERSION):
+        return text, vers
+    if RAW_BASE.startswith("file://"):
+        return text, vers
+    # El CDN del GitHub de vegades triga: es pot demanar el fitxer fixat al
+    # darrer commit, que no passa per la memòria cau.
+    try:
+        with urllib.request.urlopen(COMMITS_API, timeout=20) as r:
+            sha = json.loads(r.read().decode())[0]["sha"]
+        url = "https://raw.githubusercontent.com/ruchyfoto/sala/%s/fotos-sala.py" % sha
+        with urllib.request.urlopen(url, timeout=30) as r:
+            text2 = r.read().decode("utf-8", "replace")
+        vers2 = validate_server_text(text2)
+        return text2, vers2
+    except Exception as e:
+        log("tampoc pel commit: %s" % e)
+    return text, vers
+
+
+def promote_self():
+    """Si estem corrent des del fitxer .nou, el fem bo per a la propera vegada."""
+    me = os.path.abspath(__file__)
+    if not me.endswith(".nou"):
+        return
+    canonic = me[:-4]
+    try:
+        shutil.copy2(canonic, canonic + ".prev")
+    except OSError:
+        pass
+    try:
+        os.replace(me, canonic)
+        log("versió %s instal·lada a %s" % (SALA_SERVER_VERSION, canonic))
+    except OSError as e:
+        log("no s'ha pogut fer bo el fitxer nou: %s" % e)
 
 
 class UploadHandler(http.server.BaseHTTPRequestHandler):
@@ -964,6 +1113,50 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
+    def _update_token_ok(self):
+        """True si la petició és /actualitza/<token> amb el token bo."""
+        u = urllib.parse.urlparse(self.path)
+        parts = [p for p in u.path.strip("/").split("/") if p]
+        if len(parts) != 2 or parts[0] != "actualitza":
+            return False
+        tok = read_token()
+        return bool(tok) and secrets.compare_digest(parts[1], tok)
+
+    def do_update(self):
+        """Actualitza el servidor des de la pàgina: baixa, comprova i reinicia."""
+        if not self.server.update_limiter.allow():
+            self._json(429, {"error": "massa actualitzacions seguides, espera una estona"})
+            return
+        if self.server.is_updating:
+            self._json(409, {"error": "ja s'està actualitzant"})
+            return
+        try:
+            text, vers = fetch_published_server()
+        except Exception as e:
+            self._json(500, {"error": "no s'ha pogut baixar la versió nova (%s)" % e})
+            return
+        if not text or not vers:
+            self._json(502, {"error": "el que hi ha publicat no sembla el servidor"})
+            return
+        if not is_newer(vers, SALA_SERVER_VERSION):
+            self._json(200, {"ok": True, "ja_hi_es": True,
+                             "version": SALA_SERVER_VERSION, "publicada": vers})
+            return
+        me = os.path.abspath(__file__)
+        nou = me if me.endswith(".nou") else me + ".nou"
+        try:
+            with open(nou, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(nou, 0o755)
+        except OSError as e:
+            self._json(500, {"error": "no s'ha pogut desar la versió nova (%s)" % e})
+            return
+        log("actualitzant de la %s a la %s" % (SALA_SERVER_VERSION, vers))
+        self.server.is_updating = True
+        self._json(200, {"ok": True, "de": SALA_SERVER_VERSION, "a": vers,
+                         "reiniciant": True})
+        threading.Thread(target=_restart_into, args=(nou,), daemon=True).start()
+
     def _existeix(self):
         """GET /existeix/<token>?dir=&name=&size=: ja hi ha aquest fitxer a la carpeta?
 
@@ -1126,6 +1319,9 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "name": name, "dir": dest_key, "bytes": size})
 
     def do_POST(self):
+        if self._update_token_ok():
+            self.do_update()
+            return
         kind = self._kind()
         if not kind:
             self.send_error(404)
@@ -1239,6 +1435,8 @@ class UploadServer(http.server.ThreadingHTTPServer):
 
     def __init__(self, addr, handler):
         super().__init__(addr, handler)
+        self.is_updating = False
+        self.update_limiter = Limiter(3, 10)
         self.photo_limiter = Limiter(40, 400)
         self.video_limiter = Limiter(10, 60)
         self.download_limiter = Limiter(120, 2400)
@@ -1263,6 +1461,30 @@ def sweep_tmp():
                         os.unlink(p)
         except OSError:
             pass
+
+
+def _restart_into(path):
+    """Espera que s'acabin les peticions en curs i rellança el procés amb el fitxer nou.
+
+    Es fa amb execv, o sigui el mateix procés i el mateix PID: si el fitxer nou
+    tingués un error d'arrencada, el launchd tornaria a engegar el de sempre
+    (fotos-sala.py), que segueix sencer.
+    """
+    time.sleep(1.0)
+    t0 = time.time()
+    n = 0
+    while time.time() - t0 < 25:
+        with ACTIVE_LOCK:
+            n = ACTIVE
+        if n == 0:
+            break
+        time.sleep(0.3)
+    log("reiniciant amb %s (quedaven %d peticions)" % (path, n))
+    try:
+        sys.stdout.flush()
+        os.execv(sys.executable, [sys.executable, path])
+    except Exception as e:
+        log("no s'ha pogut reiniciar: %s" % e)
 
 
 def install_signals(upload, photos):
@@ -1304,6 +1526,7 @@ def main():
         log("esborrar: DELETE /baixa/%s/<nom>  (els que han pujat les pàgines)" % tok)
         log("info:   /info/%s" % tok)
         log("existeix: /existeix/%s?dir=&name=&size=" % tok)
+        log("actualitza: POST /actualitza/%s" % tok)
         log("destins: %s" % ", ".join(k for k, _ in UPLOAD_CHOICES))
         log("HEIC: conversors %s" % (", ".join(HEIC_CHAIN) or "CAP (les fotos HEIC no es podran pujar)"))
     else:
@@ -1312,6 +1535,10 @@ def main():
     log("pujada a http://127.0.0.1:%d (fotos -> %s, vídeos -> %s)" % (PORT_UPLOAD, DEST_PHOTOS, DEST_VIDEO))
     photos = PhotosServer(("0.0.0.0", PORT_PHOTOS), PhotoHandler)
     upload = UploadServer(("127.0.0.1", PORT_UPLOAD), UploadHandler)
+    # Els ports ja estan lligats: si hem arrencat bé, ara sí que fem bo el
+    # fitxer nou. Si el procés hagués petat abans, el launchd tornaria a
+    # engegar el fotos-sala.py de sempre, que segueix sencer.
+    promote_self()
     install_signals(upload, photos)
     threading.Thread(target=upload.serve_forever, daemon=True).start()
     photos.serve_forever()
