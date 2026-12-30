@@ -59,7 +59,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.4.0"
+SALA_SERVER_VERSION = "2.5.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -435,17 +435,45 @@ JS_COMMON = """
     step();
   }
 
+  function etiqueta(path) {
+    return path.split('/').join(' · ');
+  }
+
   function showAsk() {
     askList.innerHTML = '';
-    FOLDERS.forEach(function (f) {
+    FOLDERS.forEach(function (path) {
       var b = document.createElement('button');
       b.type = 'button';
       b.className = 'fbtn';
-      b.textContent = f[1];
-      b.onclick = function () { startBatch(f[0], f[1]); };
+      b.textContent = etiqueta(path);
+      b.onclick = function () { startBatch(path, etiqueta(path)); };
       askList.appendChild(b);
     });
     ask.hidden = false;
+  }
+
+  // Les carpetes surten de les que hi ha de debò al disc, no d'una llista fixa.
+  function loadFolders() {
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', '/carpetes/' + encodeURIComponent(token()) + '?ts=' + Date.now(), true);
+    xhr.timeout = 20000;
+    xhr.onload = function () {
+      var j = {};
+      try { j = JSON.parse(xhr.responseText) || {}; } catch (e) {}
+      if (xhr.status !== 200 || !j.dirs || !j.dirs.length) return;
+      FOLDERS = j.dirs;
+      var triat = sel.value;
+      sel.innerHTML = '';
+      FOLDERS.forEach(function (path) {
+        var o = document.createElement('option');
+        o.value = path;
+        o.textContent = etiqueta(path);
+        if (path === triat) o.selected = true;
+        sel.appendChild(o);
+      });
+      if (!sel.value && FOLDERS.length) sel.value = FOLDERS[0];
+    };
+    xhr.send();
   }
 
   var wake = null;
@@ -487,6 +515,7 @@ JS_COMMON = """
   }
 
   askNo.addEventListener('click', function () { ask.hidden = true; batch = []; input.value = ''; });
+  loadFolders();
   if (stopall) stopall.addEventListener('click', cancelAll);
   input.addEventListener('change', function () { handle(input.files); });
   ['dragenter', 'dragover'].forEach(function (ev) {
@@ -661,24 +690,62 @@ def photos_dest():
 def upload_dir(key):
     """Carpeta de destí a partir del nom que envia la pàgina, o None.
 
-    Només valen les carpetes de UPLOAD_CHOICES: no hi ha manera d'escriure
-    fora de ROOT encara que arribi un ?dir= amb intenció de sortir-ne.
+    Val qualsevol carpeta que ja existeixi dins de ROOT, fins a tres nivells
+    (per exemple Divermax/CAMARA o CANOVELLES/DRON). Les de sempre es poden
+    crear si no hi son. No hi ha manera d'escriure fora de ROOT encara que
+    arribi un ?dir= amb intenció de sortir-ne: cada segment es mira, els
+    enllaços simbòlics es refusen i la ruta real ha de quedar a dins.
     """
     key = str(key or "").strip().strip("/")
-    if key not in UPLOAD_DIRS:
+    segs = [x for x in key.split("/") if x]
+    if not segs or len(segs) > 3:
         return None
+    for x in segs:
+        if x in (".", "..") or x.startswith(".") or "\\" in x or "\x00" in x:
+            return None
     p = safe_path(key)
     if p is None or os.path.abspath(p) == ROOT or os.path.islink(p):
         return None
-    try:
-        os.makedirs(p, exist_ok=True)
-    except OSError:
-        return None
     real_root = os.path.realpath(ROOT)
+    if key in UPLOAD_DIRS:
+        try:
+            os.makedirs(p, exist_ok=True)
+        except OSError:
+            return None
+    elif not os.path.isdir(p):
+        return None
     rp = os.path.realpath(p)
     if rp != real_root and not rp.startswith(real_root + os.sep):
         return None
     return p
+
+
+def list_dest_dirs(max_depth=2):
+    """Carpetes on es pot pujar: les de primer nivell de nuvell i les seves subcarpetes."""
+    out = []
+    real_root = os.path.realpath(ROOT)
+    try:
+        tops = sorted(n for n in os.listdir(ROOT)
+                      if not n.startswith(".") and os.path.isdir(os.path.join(ROOT, n))
+                      and not os.path.islink(os.path.join(ROOT, n)))
+    except OSError:
+        return out
+    for top in tops:
+        p = os.path.join(ROOT, top)
+        if os.path.realpath(p) != os.path.join(real_root, top):
+            continue
+        out.append(top)
+        if max_depth < 2:
+            continue
+        try:
+            subs = sorted(n for n in os.listdir(p)
+                          if not n.startswith(".") and os.path.isdir(os.path.join(p, n))
+                          and not os.path.islink(os.path.join(p, n)))
+        except OSError:
+            subs = []
+        for sub in subs:
+            out.append(top + "/" + sub)
+    return out
 
 
 def part_dir():
@@ -1194,7 +1261,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         # original de la familia.
         if folder == DEST_VIDEO:
             pass
-        elif folder in UPLOAD_DIRS and name and name.startswith("puja-"):
+        elif name and name.startswith("puja-"):
             pass
         else:
             self._json(403, {"error": "aquesta foto no es pot esborrar des d'aqui"})
@@ -1252,6 +1319,17 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         log("pujada abandonada: %s (%d fitxers temporals esborrats)" % (uid, fora))
         self._json(200, {"ok": True, "esborrats": fora})
         return True
+
+    def _carpetes(self):
+        """GET /carpetes/<token>: les carpetes on es pot pujar, tal com son ara."""
+        u = urllib.parse.urlparse(self.path)
+        parts = [p for p in u.path.strip("/").split("/") if p]
+        if len(parts) != 2 or parts[0] != "carpetes":
+            return None
+        tok = read_token()
+        if not tok or not secrets.compare_digest(parts[1], tok):
+            return None
+        return {"dirs": list_dest_dirs(), "defaults": [k for k, _ in UPLOAD_CHOICES]}
 
     def _update_token_ok(self):
         """True si la petició és /actualitza/<token> amb el token bo."""
@@ -1363,6 +1441,10 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         existeix = self._existeix()
         if existeix is not None:
             self._json(200, existeix)
+            return
+        carpetes = self._carpetes()
+        if carpetes is not None:
+            self._json(200, carpetes)
             return
         kind = self._kind()
         if kind == "fotos":
@@ -1679,6 +1761,7 @@ def main():
         log("existeix: /existeix/%s?dir=&name=&size=" % tok)
         log("actualitza: POST /actualitza/%s" % tok)
         log("cancel·lar: DELETE /puja/%s?upload=<id>" % tok)
+        log("carpetes: GET /carpetes/%s" % tok)
         log("destins: %s" % ", ".join(k for k, _ in UPLOAD_CHOICES))
         log("HEIC: conversors %s" % (", ".join(HEIC_CHAIN) or "CAP (les fotos HEIC no es podran pujar)"))
     else:
