@@ -163,6 +163,14 @@
   }
   #pk-search::placeholder{ color:rgba(255,255,255,.45); }
   #pk-list{ overflow-y:auto; padding:0 10px 8px; -webkit-overflow-scrolling:touch; }
+  .pkctx{ display:flex; align-items:center; gap:14px; padding:14px 14px 4px; }
+  .pkctx img{ width:72px; height:72px; border-radius:14px; object-fit:cover; background:#222; flex:0 0 auto; }
+  .pkctx .pkmeta{ min-width:0; }
+  .pkbar{ display:flex; flex-wrap:wrap; gap:8px; padding:10px 14px 8px; }
+  .pkbar .btn{ font-size:14px; padding:9px 14px; }
+  .pkbar .btn.on{ background:#1db954; color:#06110a; border-color:transparent; font-weight:700; }
+  .pkrow .pkn{ width:24px; text-align:right; color:var(--muted); font-size:13px; flex:0 0 auto; }
+  .pkrow .chev{ color:var(--muted); font-size:20px; padding-left:6px; flex:0 0 auto; }
   .pksec{ padding:16px 14px 6px; font-size:12px; letter-spacing:.18em; text-transform:uppercase; color:var(--muted); }
   .pkrow{ display:flex; align-items:center; gap:14px; width:100%; padding:9px 12px; border:0; border-radius:16px;
     background:none; color:#fff; text-align:left; cursor:pointer; font-family:inherit; }
@@ -483,7 +491,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.7.9",
+    version: "1.8.0",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30,
@@ -1236,7 +1244,14 @@
     const sb = document.createElement("div"); sb.className = "pksub"; sb.textContent = sub;
     txt.appendChild(nm); txt.appendChild(sb);
     b.appendChild(img); b.appendChild(txt);
-    b.addEventListener("click", () => pkPlay(item, kind));
+    if (kind === "playlist" || kind === "album") {
+      const chev = document.createElement("span");
+      chev.className = "chev"; chev.textContent = "\u203a";
+      b.appendChild(chev);
+      b.addEventListener("click", () => pkOpenContext(item, kind));
+    } else {
+      b.addEventListener("click", () => pkPlay(item, kind));
+    }
     return b;
   }
 
@@ -1323,27 +1338,143 @@
   async function pkPlay(item, kind) {
     if (!item || !item.uri) return;
     const body = (kind === "track") ? { uris: [item.uri] } : { context_uri: item.uri };
+    const label = item.name || (kind === "track" ? "cançó" : "música");
+    if (await pkPlayBody(body, label)) pkClose();
+  }
+
+  /* Un sol lloc per fer sonar coses: body de /me/player/play, amb el dispositiu
+     despert i un reintent si encara s'estava aixecant. */
+  async function pkPlayBody(body, label) {
     const devId = await pkDeviceId();
     if (devId) body.device_id = devId;
-    let res = await spCall("/me/player/play", {
+    const put = () => spCall("/me/player/play", {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
     });
+    let res = await put();
     if (!res.ok && (res.status === 404 || res.status === 502)) {
-      // el dispositiu encara s'estava despertant: un segon intent
       await new Promise((r) => setTimeout(r, 900));
       const again = await pkDeviceId();
       if (again) body.device_id = again;
-      res = await spCall("/me/player/play", {
-        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
-      });
+      res = await put();
     }
-    if (!res.ok) { toast("Spotify: " + spErrMsg(res), 6000); return; }
-    pkClose();
-    toast("Sonant: " + (item.name || (kind === "track" ? "cançó" : "música")), 3500);
+    if (!res.ok) { toast("Spotify: " + spErrMsg(res), 6000); return false; }
+    toast("Sonant: " + label, 3500);
     setTimeout(spPoll, 900);
+    return true;
+  }
+
+  async function spSetShuffle(on) {
+    const devId = await pkDeviceId();
+    let q = "/me/player/shuffle?state=" + (on ? "true" : "false");
+    if (devId) q += "&device_id=" + encodeURIComponent(devId);
+    const res = await spCall(q, { method: "PUT" });
+    if (!res.ok) { toast("Spotify: " + spErrMsg(res), 5000); return false; }
+    return true;
+  }
+
+  /* ---------- dins d'una playlist o un àlbum ---------- */
+  const PK_VIEW = { ctx: null };          // null = estem als resultats de la cerca
+
+  function pkTime(ms) {
+    const s = Math.round((ms || 0) / 1000);
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }
+
+  async function pkOpenContext(item, kind) {
+    const uri = item.uri || "";
+    const id = uri.split(":").pop();
+    if (!id) return;
+    const ctx = {
+      kind: kind, uri: uri, id: id,
+      name: item.name || "—",
+      image: pkImg(item.images),
+      sub: (kind === "album")
+        ? (item.artists || []).map((a) => a.name).filter(Boolean).join(", ")
+        : ((item.owner && (item.owner.display_name || item.owner.id)) || ""),
+      tracks: [], shuffle: false
+    };
+    PK_VIEW.ctx = ctx;
+    el.pkList.textContent = "";
+    pkMsg("Carregant…", false);
+    const path = (kind === "album")
+      ? "/albums/" + encodeURIComponent(id) + "/tracks?limit=50"
+      : "/playlists/" + encodeURIComponent(id) + "/tracks?limit=100";
+    const res = await spCall(path);
+    if (PK_VIEW.ctx !== ctx) return;
+    if (!res.ok) { pkErr(res); return; }
+    const raw = ((res.data && res.data.items) || []);
+    ctx.tracks = raw.map((it, i) => {
+      const t = it && (it.track || it);
+      if (!t || !t.uri) return null;
+      return { name: t.name || "—", uri: t.uri, index: i,
+               artists: (t.artists || []).map((a) => a.name).filter(Boolean).join(", "),
+               dur: t.duration_ms || 0 };
+    }).filter(Boolean);
+    const sh = await spCall("/me/player");
+    if (PK_VIEW.ctx !== ctx) return;
+    ctx.shuffle = !!(sh.ok && sh.data && sh.data.shuffle_state);
+    pkMsg("", false);
+    pkRenderTracks(ctx);
+  }
+
+  function pkRenderTracks(ctx) {
+    el.pkList.textContent = "";
+    const head = document.createElement("div");
+    head.className = "pkctx";
+    const img = document.createElement("img"); img.src = ctx.image; img.alt = ""; img.loading = "lazy";
+    const meta = document.createElement("div"); meta.className = "pkmeta";
+    const nm = document.createElement("div"); nm.className = "pkname"; nm.textContent = ctx.name;
+    const sb = document.createElement("div"); sb.className = "pksub";
+    sb.textContent = ctx.sub + (ctx.tracks.length ? " · " + ctx.tracks.length + " cançons" : "");
+    meta.appendChild(nm); meta.appendChild(sb);
+    head.appendChild(img); head.appendChild(meta);
+
+    const bar = document.createElement("div"); bar.className = "pkbar";
+    const back = document.createElement("button");
+    back.type = "button"; back.className = "btn ghost"; back.textContent = "\u2039 Tornar";
+    back.addEventListener("click", () => { PK_VIEW.ctx = null; pkLoad(PK.q); });
+    const play = document.createElement("button");
+    play.type = "button"; play.className = "btn"; play.textContent = "Reproduir";
+    play.addEventListener("click", async () => {
+      if (await pkPlayBody({ context_uri: ctx.uri }, ctx.name)) pkClose();
+    });
+    const shuf = document.createElement("button");
+    shuf.type = "button"; shuf.className = "btn ghost";
+    const paint = () => {
+      shuf.textContent = "Aleatori: " + (ctx.shuffle ? "activat" : "desactivat");
+      shuf.classList.toggle("on", !!ctx.shuffle);
+    };
+    paint();
+    shuf.addEventListener("click", async () => {
+      const want = !ctx.shuffle;
+      ctx.shuffle = want; paint();
+      if (!(await spSetShuffle(want))) { ctx.shuffle = !want; paint(); }
+    });
+    bar.appendChild(back); bar.appendChild(play); bar.appendChild(shuf);
+
+    const frag = document.createDocumentFragment();
+    frag.appendChild(head); frag.appendChild(bar);
+    ctx.tracks.forEach((t, i) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "pkrow pktrack";
+      const n = document.createElement("span"); n.className = "pkn"; n.textContent = String(i + 1);
+      const txt = document.createElement("div"); txt.className = "pktxt";
+      const nm2 = document.createElement("div"); nm2.className = "pkname"; nm2.textContent = t.name;
+      const sb2 = document.createElement("div"); sb2.className = "pksub";
+      sb2.textContent = t.artists + (t.dur ? " · " + pkTime(t.dur) : "");
+      txt.appendChild(nm2); txt.appendChild(sb2);
+      b.appendChild(n); b.appendChild(txt);
+      b.addEventListener("click", async () => {
+        const body = { context_uri: ctx.uri, offset: { uri: t.uri } };
+        if (await pkPlayBody(body, t.name)) pkClose();
+      });
+      frag.appendChild(b);
+    });
+    el.pkList.appendChild(frag);
   }
 
   function pkOpen() {
+    PK_VIEW.ctx = null;
     el.picker.classList.add("on");
     el.pkSearch.value = "";
     pkLoad("");
