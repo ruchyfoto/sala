@@ -110,7 +110,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.7.0"
+SALA_SERVER_VERSION = "2.7.1"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -1692,7 +1692,8 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                '<label>Quant de temps</label><select id="hours">'
                '<option value="1">1 hora</option><option value="6">6 hores</option>'
                '<option value="24" selected>1 dia</option><option value="72">3 dies</option>'
-               '<option value="168">7 dies</option></select>'
+               '<option value="168">7 dies</option>'
+               '<option value="360">15 dies</option><option value="720">30 dies</option></select>'
                '<button id="fer">Crea l\'enllaç</button><div id="msg"></div>'
                '<h2>Enllaços actius</h2><ul id="llista"></ul></main><script>'
                'const T=' + json.dumps(tok) + ';'
