@@ -85,6 +85,56 @@ GAL_COOKIE = "sala_gal"
 GAL_HOURS = 12
 GAL_PREVIEW_DIR = os.path.join(tempfile.gettempdir(), "sala-galeries-vista")
 GAL_LIMIT = None
+
+# ---- botiga: catàleg de peces a la venda ----
+SHOP_FILE = os.environ.get("FOTOS_BOTIGA", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-botiga.json"))
+SHOP = {}
+SHOP_LOCK = threading.Lock()
+SHOP_PREVIEW_DIR = os.path.join(tempfile.gettempdir(), "sala-botiga-vista")
+
+
+def shop_load():
+    try:
+        with open(SHOP_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def shop_save():
+    try:
+        tmp = SHOP_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(SHOP, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, SHOP_FILE)
+    except Exception as e:
+        log("botiga: no he pogut desar (%s)" % e)
+
+
+def shop_preview(src, max_px=1000, quality=60):
+    try:
+        os.makedirs(SHOP_PREVIEW_DIR, exist_ok=True)
+        st = os.stat(src)
+        key = "%s-%d-%d-%d.jpg" % (hashlib.sha1(src.encode()).hexdigest()[:16], st.st_size, int(st.st_mtime), max_px)
+        out = os.path.join(SHOP_PREVIEW_DIR, key)
+        if os.path.exists(out) and os.path.getsize(out) > 0:
+            return out
+        intents = [
+            ["sips", "-Z", str(max_px), "-s", "format", "jpeg", "-s", "formatOptions", str(quality), src, "--out", out],
+            ["magick", src, "-auto-orient", "-resize", "%dx%d>" % (max_px, max_px), "-quality", str(quality), out],
+            ["convert", src, "-auto-orient", "-resize", "%dx%d>" % (max_px, max_px), "-quality", str(quality), out],
+        ]
+        for cmd in intents:
+            try:
+                subprocess.run(cmd, capture_output=True, timeout=60)
+            except Exception:
+                continue
+            if os.path.exists(out) and os.path.getsize(out) > 0:
+                return out
+    except Exception as e:
+        log("botiga: vista fallida %s" % e)
+    return None
 GAL_SECRET = b""
 
 
@@ -247,7 +297,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.8.1"
+SALA_SERVER_VERSION = "2.9.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -1497,6 +1547,15 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         _dp = urllib.parse.urlparse(self.path).path
+        if _dp.startswith("/botiga/"):
+            parts = _dp.split("/", 4)
+            tok = parts[2] if len(parts) > 2 else ""
+            sku = parts[3] if len(parts) > 3 else ""
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            self._shop_delete(sku.strip("/"))
+            return
         if _dp.startswith("/galeries/"):
             parts = _dp.split("/", 4)
             tok = parts[2] if len(parts) > 2 else ""
@@ -2243,6 +2302,161 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 gal_save()
         self._json(200, {"ok": bool(had)})
 
+    # --- botiga ---
+    def _shop_public(self):
+        out = []
+        with SHOP_LOCK:
+            items = list(SHOP.items())
+        for sku, it in sorted(items, key=lambda kv: kv[1].get("created", 0)):
+            if it.get("amagat"):
+                continue
+            out.append({
+                "sku": sku, "titol": it.get("titol", ""), "preu": it.get("preu", 0),
+                "moneda": it.get("moneda", "EUR"), "nota": it.get("nota", ""),
+                "vista": self._base_url() + "/botiga/" + urllib.parse.quote(sku) + "/vista",
+            })
+        self._json(200, {"peces": out})
+
+    def _shop_item_file(self, it):
+        base = safe_path(it.get("dir", ""))
+        name = str(it.get("fitxer", ""))
+        if base is None or not name or name != os.path.basename(name):
+            return None
+        p = os.path.join(base, name)
+        if os.path.dirname(p) != base or not os.path.isfile(p):
+            return None
+        return p
+
+    def _shop_preview_get(self, sku):
+        with SHOP_LOCK:
+            it = dict(SHOP.get(sku) or {})
+        if not it or it.get("amagat"):
+            self.send_error(404)
+            return
+        src = self._shop_item_file(it)
+        if not src:
+            self.send_error(404)
+            return
+        out = shop_preview(src)
+        if not out:
+            self.send_error(415)
+            return
+        try:
+            with open(out, "rb") as f:
+                b = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "public, max-age=600")
+            self.end_headers()
+            self.wfile.write(b)
+        except OSError:
+            pass
+
+    def _shop_admin(self, tok):
+        dirs = []
+        try:
+            dirs = [d for d in list_dest_dirs() if d]
+        except Exception:
+            pass
+        opts = "".join('<option value="%s">%s</option>' % (html.escape(d), html.escape(d)) for d in dirs)
+        with SHOP_LOCK:
+            items = sorted(SHOP.items(), key=lambda kv: kv[1].get("created", 0), reverse=True)
+        rows = []
+        for sku, it in items:
+            preu = "%.2f %s" % ((it.get("preu") or 0) / 100.0, it.get("moneda", "EUR"))
+            rows.append('<li><a class="u" href="/botiga/%s/vista" target="_blank">%s</a>'
+                        '<span class="m">%s · %s · %s</span>'
+                        '<button class="g" data-del="%s">Treu</button></li>'
+                        % (html.escape(sku), html.escape(it.get("titol") or sku), html.escape(preu),
+                           html.escape(it.get("dir") or ""), html.escape(it.get("fitxer") or ""), html.escape(sku)))
+        doc = ('<!doctype html><html lang="ca"><meta charset="utf-8">'
+               '<meta name="viewport" content="width=device-width,initial-scale=1">'
+               '<title>Botiga</title><style>'
+               'body{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}'
+               'main{max-width:820px;margin:0 auto;padding:32px 20px 60px}'
+               'h1{font-size:24px;margin:0 0 18px}h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:#9aa0a6;margin:28px 0 10px}'
+               'label{display:block;font-size:13px;color:#9aa0a6;margin:10px 0 4px}'
+               'input,select{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:12px;border:1px solid #2a2e37;background:#14161b;color:#fff;font:inherit}'
+               'button{margin-top:14px;padding:11px 18px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}'
+               'button.g{background:transparent;color:#fff;border:1px solid #2a2e37;font-weight:500;margin:0}'
+               'ul{list-style:none;padding:0;margin:0}li{border-top:1px solid #1d2027;padding:12px 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap}'
+               '.u{flex:1 1 240px;color:#8ab4f8;text-decoration:none;word-break:break-all;font-size:14px}'
+               '.m{color:#9aa0a6;font-size:13px}#msg{color:#9aa0a6;font-size:14px;min-height:20px;margin-top:10px}'
+               '</style><main><h1>Botiga</h1>'
+               '<label>Títol de la peça</label><input id="titol" placeholder="Futsal, final de copa">'
+               '<label>Carpeta</label><select id="dir">' + opts + '</select>'
+               '<label>Fitxer</label><select id="fitxer"><option value="">(tria una carpeta)</option></select>'
+               '<label>Preu (euros)</label><input id="preu" type="number" min="1" step="1" placeholder="25">'
+               '<label>Nota (opcional)</label><input id="nota" placeholder="Original 6000x4000, lliurament en 24 h">'
+               '<button id="fer">Afegeix a la botiga</button><div id="msg"></div>'
+               '<h2>Peces</h2><ul id="llista">' + ("".join(rows) or '<li class="m">Encara no hi ha cap peça.</li>') + '</ul></main><script>'
+               'const T=' + json.dumps(tok) + ';const M=document.getElementById("msg");'
+               'const dirs=document.getElementById("dir"),fit=document.getElementById("fitxer");'
+               'async function carrega(){fit.innerHTML="<option>Cargant…</option>";'
+               'const r=await fetch("/baixa/"+T+"?dir="+encodeURIComponent(dirs.value));'
+               'if(!r.ok){fit.innerHTML="<option>No puc llegir la carpeta</option>";return}'
+               'const j=await r.json();fit.innerHTML="";'
+               '(j.files||[]).forEach(f=>{const o=document.createElement("option");o.value=f.name;o.textContent=f.name;fit.appendChild(o)})}'
+               'dirs.onchange=carrega;if(dirs.value)carrega();'
+               'document.getElementById("fer").onclick=async()=>{M.textContent="Desant…";'
+               'const b={titol:document.getElementById("titol").value,dir:dirs.value,fitxer:fit.value,'
+               'preu:Number(document.getElementById("preu").value),nota:document.getElementById("nota").value};'
+               'const r=await fetch("/botiga/"+T,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});'
+               'const j=await r.json();if(!r.ok){M.textContent=j.error||"No s\'ha pogut desar";return}'
+               'M.textContent="Afegida.";setTimeout(()=>location.reload(),900)};'
+               'document.querySelectorAll("button[data-del]").forEach(b=>{b.onclick=async()=>{'
+               'await fetch("/botiga/"+T+"/"+encodeURIComponent(b.dataset.del),{method:"DELETE"});location.reload()}});'
+               '</script></html>')
+        self._gal_send(doc)
+
+    def _shop_create(self, data):
+        d = (data or {})
+        got = self._share_dir_ok(d.get("dir"))
+        if not got:
+            self._json(400, {"error": "aquesta carpeta no es pot fer servir"})
+            return
+        rel, base = got
+        name = str(d.get("fitxer") or "")
+        if not name or name != os.path.basename(name):
+            self._json(400, {"error": "tria un fitxer"})
+            return
+        full = os.path.join(base, name)
+        if os.path.dirname(full) != base or not os.path.isfile(full):
+            self._json(400, {"error": "aquest fitxer no hi és"})
+            return
+        titol = str(d.get("titol") or "").strip()[:120]
+        if not titol:
+            self._json(400, {"error": "posa-hi un títol"})
+            return
+        try:
+            preu = int(round(float(d.get("preu") or 0) * 100))
+        except Exception:
+            preu = 0
+        if preu <= 0:
+            self._json(400, {"error": "posa-hi un preu"})
+            return
+        sku = re.sub(r"[^a-z0-9]+", "-", titol.lower())[:40].strip("-") or "peca"
+        now = time.time()
+        with SHOP_LOCK:
+            base_sku = sku
+            i = 2
+            while sku in SHOP:
+                sku = "%s-%d" % (base_sku, i)
+                i += 1
+            SHOP[sku] = {"titol": titol, "dir": rel, "fitxer": name, "preu": preu,
+                         "moneda": "EUR", "nota": str(d.get("nota") or "")[:200],
+                         "created": int(now), "amagat": False}
+            shop_save()
+        self._json(200, {"sku": sku, "vista": self._base_url() + "/botiga/" + sku + "/vista"})
+
+    def _shop_delete(self, sku):
+        with SHOP_LOCK:
+            had = SHOP.pop(sku, None)
+            if had:
+                shop_save()
+        self._json(200, {"ok": bool(had)})
+
     def do_GET(self):
         _p = urllib.parse.urlparse(self.path).path
         if _p.startswith("/parella/"):
@@ -2267,6 +2481,21 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 self._share_list()
                 return
             self._share_admin(tok)
+            return
+        if _p == "/botiga/public":
+            self._shop_public()
+            return
+        if _p.startswith("/botiga/"):
+            parts = _p.split("/", 4)
+            a = parts[2].strip("/") if len(parts) > 2 else ""
+            rest = parts[3].strip("/") if len(parts) > 3 else ""
+            if rest == "vista" and not self._main_token_ok(a):
+                self._shop_preview_get(a)
+                return
+            if not self._main_token_ok(a):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            self._shop_admin(a)
             return
         if _p == "/galeries/public":
             self._gal_public()
@@ -2453,6 +2682,23 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             raw = self.rfile.read(min(n, 8 * 1024)) if n > 0 else b""
             slug = _pp.split("/")[2].strip("/")
             self._gal_login_post(slug, raw)
+            return
+        if _pp.startswith("/botiga/"):
+            tok = _pp.split("/", 3)[2].strip("/")
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(min(n, 16 * 1024)) if n > 0 else b"{}"
+            try:
+                data = json.loads(raw.decode() or "{}")
+            except Exception:
+                self._json(400, {"error": "json no vàlid"})
+                return
+            self._shop_create(data)
             return
         if _pp.startswith("/galeries/"):
             tok = _pp.split("/", 3)[2].strip("/")
@@ -2734,6 +2980,7 @@ def main():
     PAIR_LIMIT = Limiter(10, 120)
     SHARES = shares_load()
     GALS = gal_load()
+    globals()["SHOP"] = shop_load()
     GAL_LIMIT = Limiter(20, 300)
     photos = PhotosServer(("0.0.0.0", PORT_PHOTOS), PhotoHandler)
     upload = UploadServer(("127.0.0.1", PORT_UPLOAD), UploadHandler)
