@@ -39,8 +39,48 @@ say ""
 say "1/4  Baixant la versió nova..."
 TMP="$BIN.nou"
 trap 'rm -f "$TMP"' EXIT
-curl -fsSL "$RAW/fotos-sala.py?ts=$(date +%s)" -o "$TMP" \
-  || die "no s'ha pogut baixar el servidor nou. Comprova la connexió i torna-ho a provar."
+
+version_of() {
+  "$PY" - "$1" <<'PYV'
+import sys
+try:
+    src = open(sys.argv[1], encoding="utf-8").read()
+except OSError:
+    print("0.0.0"); raise SystemExit
+for l in src.splitlines():
+    if l.startswith("SALA_SERVER_VERSION"):
+        print(l.split('"')[1]); raise SystemExit
+print("0.0.0")
+PYV
+}
+
+newer() {   # newer A B -> cert si A > B
+  "$PY" - "$1" "$2" <<'PYN'
+import sys
+def t(v):
+    return tuple(int(x) for x in v.split(".") if x.isdigit())
+print("yes" if t(sys.argv[1]) > t(sys.argv[2]) else "no")
+PYN
+}
+
+HIHA=$(version_of "$BIN")
+baixa() { curl -fsSL --max-time 120 "$1" -o "$TMP" 2>/dev/null; }
+
+baixa "$RAW/fotos-sala.py?ts=$(date +%s%N)" || true
+NOVA_V=$(version_of "$TMP")
+if [ "$(newer "$NOVA_V" "$HIHA")" != yes ]; then
+  # El CDN del GitHub de vegades triga a servir el fitxer nou. Es pot demanar
+  # el mateix contingut fixat al darrer commit, que no passa per la memòria cau.
+  say "     el que ha arribat encara és la $NOVA_V; ho provo pel commit més nou..."
+  SHA=$(curl -fsSL --max-time 30 \
+        "https://api.github.com/repos/ruchyfoto/sala/commits?path=fotos-sala.py&per_page=1" 2>/dev/null \
+        | sed -n 's/.*"sha": "\([0-9a-f]\{40\}\)".*/\1/p' | head -1)
+  if [ -n "${SHA:-}" ]; then
+    baixa "https://raw.githubusercontent.com/ruchyfoto/sala/$SHA/fotos-sala.py" || true
+    NOVA_V=$(version_of "$TMP")
+  fi
+fi
+
 "$PY" - "$TMP" <<'PYCHK' || die "el fitxer baixat no és el servidor de la sala o no és Python vàlid. No he tocat res."
 import ast, sys
 src = open(sys.argv[1], encoding="utf-8").read()
@@ -48,8 +88,22 @@ ast.parse(src)
 vers = [l.split('"')[1] for l in src.splitlines() if l.startswith("SALA_SERVER_VERSION")]
 assert vers, "no hi ha SALA_SERVER_VERSION"
 assert "def do_POST" in src and "UPLOAD_CHOICES" in src, "no sembla el servidor de la sala"
+assert "existeix" in src and "asklist" in src, "no és la versió amb la pregunta de carpeta i el control de duplicats"
 print("     versió nova: " + vers[0])
 PYCHK
+
+if [ "$(newer "$NOVA_V" "$HIHA")" != yes ]; then
+  say ""
+  say "GitHub encara serveix la versió $NOVA_V i tu ja tens la $HIHA, o la mateixa."
+  say "No toco res. Torna-ho a passar d'aquí a un minut."
+  exit 0
+fi
+
+if [ "${FOTOS_SKIP_RESTART:-0}" = 1 ]; then
+  say "     (només baixar i comprovar: FOTOS_SKIP_RESTART=1)"
+  say "     versió que hi ha: $HIHA"
+  exit 0
+fi
 
 say "2/4  Desant la còpia de la que hi ha ara..."
 cp -p "$BIN" "$BIN.prev" 2>/dev/null || true
