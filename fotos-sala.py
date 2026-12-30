@@ -53,6 +53,15 @@ DL_DIRS = {"per-editar": DEST_VIDEO, "videos": DEST_VIDEO, "video": DEST_VIDEO,
            "fotos-per-revisar": DEST_REVIEW, "revisar": DEST_REVIEW}
 
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp", ".heic")
+
+# ---- aparellament per QR (connectar Spotify des del mòbil) ----
+# El mòbil fa el PKCE i envia els tokens aquí; la tauleta els recull una sola
+# vegada. El codi viu cinc minuts i no es desa mai en disc.
+PAIR_TTL = 300
+PAIR_BASE = os.environ.get("FOTOS_PAIR_BASE", "https://ruchyfoto.github.io/sala")
+PAIRS = {}
+PAIRS_LOCK = threading.Lock()
+PAIR_LIMIT = None            # s'inicialitza a l'engegada
 MAX_PHOTO = 25 * 1024 * 1024          # 25 MB per foto (pujada d'un sol cop)
 MAX_VIDEO = 2048 * 1024 * 1024        # 2 GB per vídeo (pujada d'un sol cop)
 MAX_FILE = 8 * 1024 * 1024 * 1024     # 8 GB per fitxer en pujada a trossos
@@ -60,7 +69,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.5.2"
+SALA_SERVER_VERSION = "2.6.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -1490,8 +1499,64 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 "raw": list(RAW_EXT),
                 "heic": HEIC_CHAIN}
 
+    # --- aparellament per QR ---
+    def _pair_clean(self, now):
+        for k in [k for k, v in PAIRS.items() if v["exp"] < now]:
+            PAIRS.pop(k, None)
+
+    def _pair_new(self):
+        if PAIR_LIMIT is not None and not PAIR_LIMIT.allow():
+            self._json(429, {"error": "massa intents, espera una estona"})
+            return
+        pid = secrets.token_urlsafe(18)
+        now = time.time()
+        with PAIRS_LOCK:
+            self._pair_clean(now)
+            PAIRS[pid] = {"exp": now + PAIR_TTL, "tokens": None}
+        self._json(200, {"id": pid, "expira": PAIR_TTL, "url": PAIR_BASE + "/?parella=" + pid})
+
+    def _pair_get(self, pid):
+        now = time.time()
+        with PAIRS_LOCK:
+            p = PAIRS.get(pid)
+            if not p or p["exp"] < now:
+                PAIRS.pop(pid, None)
+                self._json(200, {"estat": "caducat"})
+                return
+            tok = p["tokens"]
+            if tok:
+                PAIRS.pop(pid, None)          # d'un sol ús: el primer que el recull se'l queda
+                self._json(200, {"estat": "fet", "tokens": tok})
+                return
+        self._json(200, {"estat": "pendent"})
+
+    def _pair_put(self, pid, data):
+        now = time.time()
+        tok = {
+            "access": str((data or {}).get("access") or "")[:4000],
+            "refresh": str((data or {}).get("refresh") or "")[:4000],
+            "exp": int((data or {}).get("exp") or 0),
+        }
+        if not tok["access"] or not tok["refresh"]:
+            self._json(400, {"error": "falten els tokens"})
+            return
+        with PAIRS_LOCK:
+            p = PAIRS.get(pid)
+            if not p or p["exp"] < now:
+                PAIRS.pop(pid, None)
+                self._json(410, {"error": "el codi ha caducat, torna a generar el QR"})
+                return
+            if p["tokens"]:
+                self._json(409, {"error": "aquest codi ja s'havia fet servir"})
+                return
+            p["tokens"] = tok
+        self._json(200, {"ok": True})
+
     def do_GET(self):
         _p = urllib.parse.urlparse(self.path).path
+        if _p.startswith("/parella/"):
+            self._pair_get(_p.split("/", 2)[2].strip("/"))
+            return
         if _p.rstrip("/") == "/list":
             self._fotos_list()
             return
@@ -1610,6 +1675,23 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "name": name, "dir": dest_key, "bytes": size})
 
     def do_POST(self):
+        _pp = urllib.parse.urlparse(self.path).path
+        if _pp.rstrip("/") == "/parella/nova":
+            self._pair_new()
+            return
+        if _pp.startswith("/parella/"):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(min(n, 64 * 1024)) if n > 0 else b"{}"
+            try:
+                data = json.loads(raw.decode() or "{}")
+            except Exception:
+                self._json(400, {"error": "json no vàlid"})
+                return
+            self._pair_put(_pp.split("/", 2)[2].strip("/"), data)
+            return
         if self._update_token_ok():
             self.do_update()
             return
@@ -1836,6 +1918,8 @@ def main():
         log("ATENCIÓ: no hi ha token a %s; les pàgines de pujada no respondran" % TOKEN_FILE)
     log("fotos a http://0.0.0.0:%d (arrel %s)" % (PORT_PHOTOS, ROOT))
     log("pujada a http://127.0.0.1:%d (fotos -> %s, vídeos -> %s)" % (PORT_UPLOAD, DEST_PHOTOS, DEST_VIDEO))
+    global PAIR_LIMIT
+    PAIR_LIMIT = Limiter(10, 120)
     photos = PhotosServer(("0.0.0.0", PORT_PHOTOS), PhotoHandler)
     upload = UploadServer(("127.0.0.1", PORT_UPLOAD), UploadHandler)
     # Els ports ja estan lligats: si hem arrencat bé, ara sí que fem bo el
