@@ -58,7 +58,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.2.1"
+SALA_SERVER_VERSION = "2.3.0"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -200,6 +200,11 @@ CSS = """
     border-radius:10px;padding:8px 12px;font-size:13px;font-family:inherit;cursor:pointer}
   .upd button:disabled{opacity:.5}
   .upd span{font-size:12px;color:rgba(255,255,255,.45)}
+  .cx{background:none;border:0;color:rgba(255,255,255,.4);font-size:15px;line-height:1;
+    padding:6px 8px;cursor:pointer;font-family:inherit}
+  .cx:active{color:#fff}
+  .stopall{width:100%;margin-top:12px;background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.35);
+    color:#fca5a5;border-radius:12px;padding:12px;font-size:15px;font-family:inherit;cursor:pointer}
   li.skip .st{color:#fbbf24}
   li.skip .bar i{background:#fbbf24;width:100%}
 """
@@ -216,21 +221,67 @@ JS_COMMON = """
   var total = 0, finished = 0, okCount = 0, skipCount = 0;
   var CHUNK = 2 * 1024 * 1024;
   var MAXPAR = 2;
-  var queue = [], running = 0, batch = [];
+  var queue = [], running = 0, batch = [], jobSeq = 0, runningJobs = {};
+  var stopall = document.getElementById('stopall');
 
   function human(b) {
     if (b >= 1073741824) return (b / 1073741824).toFixed(1) + ' GB';
     return Math.max(1, Math.round(b / 1048576)) + ' MB';
   }
 
-  function row(name, dest) {
+  function row(name, dest, job) {
     var li = document.createElement('li');
-    li.innerHTML = '<div class="row"><span class="nm"></span><span class="st">esperant</span></div>' +
+    li.innerHTML = '<div class="row"><span class="nm"></span><span class="st">esperant</span>' +
+                   '<button class="cx" type="button" title="Cancel·la">✕</button></div>' +
                    '<div class="bar"><i></i></div><div class="to"></div>';
     li.querySelector('.nm').textContent = name;
     li.querySelector('.to').textContent = dest;
+    li.querySelector('.cx').addEventListener('click', function () { cancelJob(job); });
     list.appendChild(li);
     return li;
+  }
+
+  function updateStopall() {
+    if (stopall) stopall.hidden = !(running > 0 || queue.length);
+  }
+
+  function dropPart(job) {
+    try {
+      var x = new XMLHttpRequest();
+      x.open('DELETE', '/puja/' + encodeURIComponent(token()) +
+             '?upload=' + encodeURIComponent(uploadId(job.f)), true);
+      x.timeout = 15000;
+      x.send();
+    } catch (e) {}
+  }
+
+  function cancelJob(job) {
+    if (!job || job.done) return;
+    job.done = true;
+    job.cancelled = true;
+    if (job.xhr) { try { job.xhr.abort(); } catch (e) {} job.xhr = null; }
+    if (job.running) {
+      job.running = false;
+      running--;
+    } else {
+      var i = queue.indexOf(job);
+      if (i >= 0) queue.splice(i, 1);
+    }
+    dropPart(job);
+    if (job.li) {
+      job.li.classList.add('err');
+      job.li.querySelector('.st').textContent = 'cancel·lat';
+    }
+    bump();
+    updateStopall();
+    pump();
+  }
+
+  function cancelAll() {
+    queue.slice().forEach(cancelJob);
+    Object.keys(runningJobs).forEach(function (k) { cancelJob(runningJobs[k]); });
+    queue = [];
+    updateStopall();
   }
 
   function token() {
@@ -264,7 +315,9 @@ JS_COMMON = """
 
   // Abans de pujar res, mirem si aquell fitxer ja hi es a la carpeta triada.
   function check(job) {
-    job.li = row(job.f.name, job.label);
+    if (job.done) return;
+    job.running = true;
+    runningJobs[job.id] = job;
     var url = '/existeix/' + encodeURIComponent(token()) +
               '?dir=' + encodeURIComponent(job.dir) +
               '&name=' + encodeURIComponent(job.f.name) +
@@ -275,19 +328,24 @@ JS_COMMON = """
     xhr.onload = function () {
       var j = {};
       try { j = JSON.parse(xhr.responseText) || {}; } catch (e) {}
+      if (job.done) return;
       if (xhr.status === 200 && j.exists) {
+        job.done = true;
+        job.running = false;
+        delete runningJobs[job.id];
         job.li.classList.add('skip');
         job.li.querySelector('.st').textContent = 'ja hi és';
         job.li.querySelector('.to').textContent = job.label + ' · ja hi havia un fitxer amb aquest nom';
         skipCount++;
         running--;
         bump();
+        updateStopall();
         pump();
         return;
       }
       send(job);
     };
-    xhr.onerror = xhr.ontimeout = function () { send(job); };
+    xhr.onerror = xhr.ontimeout = function () { if (!job.done) send(job); };
     xhr.send();
   }
 
@@ -299,6 +357,10 @@ JS_COMMON = """
     var offset = 0, tries = 0;
 
     function end(good, msg) {
+      if (job.done) return;
+      job.done = true;
+      job.running = false;
+      delete runningJobs[job.id];
       running--;
       if (good) {
         okCount++;
@@ -309,10 +371,12 @@ JS_COMMON = """
         st.textContent = msg || 'error';
       }
       bump();
+      updateStopall();
       pump();
     }
 
     function retry(msg) {
+      if (job.done) return;
       tries++;
       if (tries > 6) { end(false, msg || 'sense connexió'); return; }
       var wait = Math.min(30000, 1500 * Math.pow(2, tries - 1));
@@ -321,6 +385,7 @@ JS_COMMON = """
     }
 
     function step() {
+      if (job.done) return;
       var slice = f.slice(offset, Math.min(offset + CHUNK, f.size));
       var q = '?upload=' + encodeURIComponent(id) +
               '&offset=' + offset +
@@ -328,6 +393,7 @@ JS_COMMON = """
               '&dir=' + encodeURIComponent(job.dir) +
               '&name=' + encodeURIComponent(f.name);
       var xhr = new XMLHttpRequest();
+      job.xhr = xhr;
       xhr.open('POST', location.pathname + q, true);
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       xhr.timeout = 240000;
@@ -401,8 +467,14 @@ JS_COMMON = """
     var arr = batch;
     batch = [];
     total += arr.length;
-    arr.forEach(function (f) { queue.push({f: f, dir: dir, label: label}); });
+    arr.forEach(function (f) {
+      var job = {id: uploadId(f) + '-' + (jobSeq++), f: f, dir: dir, label: label,
+                 done: false, running: false, cancelled: false, xhr: null, li: null};
+      job.li = row(f.name, label, job);
+      queue.push(job);
+    });
     keepAwake();
+    updateStopall();
     pump();
   }
 
@@ -414,6 +486,7 @@ JS_COMMON = """
   }
 
   askNo.addEventListener('click', function () { ask.hidden = true; batch = []; input.value = ''; });
+  if (stopall) stopall.addEventListener('click', cancelAll);
   input.addEventListener('change', function () { handle(input.files); });
   ['dragenter', 'dragover'].forEach(function (ev) {
     drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); });
@@ -512,7 +585,8 @@ def page(kind):
             "Si una pujada es talla, torna a triar el mateix fitxer i continua on era. "
             "Si un fitxer ja hi és a la carpeta, t'ho diu i no el duplica. "
             "Pots triar tots els fitxers que vulguis de cop: es pugen de dos en dos "
-            "i no cal que estiguis pendent, però deixa la pestanya oberta fins que acabin.")
+            "i no cal que estiguis pendent, però deixa la pestanya oberta fins que acabin. "
+            "Cada fitxer té una ✕ per cancel·lar-lo, i hi ha un boto per cancel·lar-ho tot.")
 
     return ("<!doctype html>\n<html lang=\"ca\">\n<head>\n<meta charset=\"utf-8\">\n"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n"
@@ -532,6 +606,7 @@ def page(kind):
             "    <button class=\"askno\" id=\"askno\" type=\"button\">Deixa-ho estar</button>\n"
             "  </div>\n\n"
             "  <ul id=\"list\"></ul>\n"
+            "  <button class=\"stopall\" id=\"stopall\" type=\"button\" hidden>Cancel·la-ho tot</button>\n"
             "  <div class=\"done\" id=\"done\" hidden>Fet, gràcies!<small>" + done_small + "</small></div>\n"
             "  <p class=\"note\">" + note + "</p>\n"
             "  <p class=\"upd\"><button id=\"upd\" type=\"button\">Actualitza el servidor</button>"
@@ -1072,6 +1147,8 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             log("baixada %s/%s (%d bytes)" % (folder, name, length))
 
     def do_DELETE(self):
+        if self._delete_part():
+            return
         dl = self._download_parts()
         if dl is None:
             self.send_error(404)
@@ -1112,6 +1189,35 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             self._download(*dl)
             return
         self.send_error(404)
+
+    def _delete_part(self):
+        """DELETE /puja/<token>?upload=<id>: abandona una pujada a mitges.
+
+        La pàgina ho crida quan cancel·les un fitxer o tanques la pestanya, per
+        no deixar trossos a mitges al disc. Retorna True si ha atès la petició.
+        """
+        u = urllib.parse.urlparse(self.path)
+        parts = [p for p in u.path.strip("/").split("/") if p]
+        if len(parts) != 2 or parts[0] != "puja":
+            return False
+        tok = read_token()
+        if not tok or not secrets.compare_digest(parts[1], tok):
+            self.send_error(404)
+            return True
+        q = urllib.parse.parse_qs(u.query)
+        uid = (q.get("upload") or [""])[0]
+        if not valid_upload_id(uid):
+            self._json(400, {"error": "identificador de pujada no vàlid"})
+            return True
+        fora = 0
+        for suf in (".part", ".done"):
+            p = os.path.join(part_dir(), uid + suf)
+            if os.path.exists(p):
+                _unlink(p)
+                fora += 1
+        log("pujada abandonada: %s (%d fitxers temporals esborrats)" % (uid, fora))
+        self._json(200, {"ok": True, "esborrats": fora})
+        return True
 
     def _update_token_ok(self):
         """True si la petició és /actualitza/<token> amb el token bo."""
@@ -1487,6 +1593,16 @@ def _restart_into(path):
         log("no s'ha pogut reiniciar: %s" % e)
 
 
+def sweep_loop():
+    """Passa l'escombra cada mitja hora, sense haver de reiniciar el servidor."""
+    while True:
+        time.sleep(1800)
+        try:
+            sweep_tmp()
+        except Exception as e:
+            log("escombrat fallit: %s" % e)
+
+
 def install_signals(upload, photos):
     """SIGTERM: acaba les peticions en curs i plega (per actualitzar sense tallar res)."""
     def bye(signum, frame):
@@ -1527,6 +1643,7 @@ def main():
         log("info:   /info/%s" % tok)
         log("existeix: /existeix/%s?dir=&name=&size=" % tok)
         log("actualitza: POST /actualitza/%s" % tok)
+        log("cancel·lar: DELETE /puja/%s?upload=<id>" % tok)
         log("destins: %s" % ", ".join(k for k, _ in UPLOAD_CHOICES))
         log("HEIC: conversors %s" % (", ".join(HEIC_CHAIN) or "CAP (les fotos HEIC no es podran pujar)"))
     else:
@@ -1540,6 +1657,7 @@ def main():
     # engegar el fotos-sala.py de sempre, que segueix sencer.
     promote_self()
     install_signals(upload, photos)
+    threading.Thread(target=sweep_loop, daemon=True).start()
     threading.Thread(target=upload.serve_forever, daemon=True).start()
     photos.serve_forever()
 
