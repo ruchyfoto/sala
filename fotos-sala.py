@@ -6,11 +6,17 @@ Tres feines, en dos ports:
     d'imatges en JSON i la resta de camins serveixen els fitxers. És el que
     llegeix la pantalla de la sala. No s'exposa mai a internet.
   - Port de pujada (8098, només 127.0.0.1, publicat amb Tailscale Funnel):
-      /puja/<token>        pàgina per enviar FOTOS (van a fotos-familia)
-      /puja-video/<token>  pàgina per enviar VÍDEOS (van a per-editar)
+      /puja/<token>        pàgina per enviar FOTOS (per defecte a fotos-familia)
+      /puja-video/<token>  pàgina per enviar VÍDEOS (per defecte a per-editar)
       /baixa/<token>       llista en JSON del que hi ha a per-editar
       /baixa/<token>/<nom> baixa un fitxer (per-editar per defecte; ?dir= per triar)
-      DELETE /baixa/<token>/<nom>  esborra un fitxer (només de per-editar)
+      DELETE /baixa/<token>/<nom>  esborra un fitxer (els que han pujat les pàgines)
+      /info/<token>        versió del servidor i carpetes de destí (per comprovar-ho)
+
+Des del 30/12/2026 (2.0.0) les pàgines de pujada:
+  - accepten RAW de càmera (ARW, CR2, CR3, NEF, DNG, RAF, ORF, RW2...),
+  - pugen en trossos (fins a 8 GB per fitxer, es pot reprendre si es talla),
+  - deixen triar la carpeta de destí entre les de UPLOAD_CHOICES.
 
 El token es llegeix de /usr/local/etc/fotos-sala.token (variable
 FOTOS_TOKEN_FILE). Si el fitxer no existeix, les pàgines no responen: si algú
@@ -19,8 +25,10 @@ esborra el token, no queda res obert.
 import http.server
 import json
 import os
+import re
 import secrets
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -40,9 +48,30 @@ DL_DIRS = {"per-editar": DEST_VIDEO, "videos": DEST_VIDEO, "video": DEST_VIDEO,
            "fotos-per-revisar": DEST_REVIEW, "revisar": DEST_REVIEW}
 
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp", ".heic")
-MAX_PHOTO = 25 * 1024 * 1024          # 25 MB per foto
-MAX_VIDEO = 2048 * 1024 * 1024        # 2 GB per vídeo
+MAX_PHOTO = 25 * 1024 * 1024          # 25 MB per foto (pujada d'un sol cop)
+MAX_VIDEO = 2048 * 1024 * 1024        # 2 GB per vídeo (pujada d'un sol cop)
+MAX_FILE = 8 * 1024 * 1024 * 1024     # 8 GB per fitxer en pujada a trossos
 CHUNK = 1024 * 1024
+CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
+PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
+
+SALA_SERVER_VERSION = "2.0.0"
+
+# Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
+# Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
+# no pot sortir de ROOT encara que algú escrigui ?dir=../../etc.
+UPLOAD_CHOICES = [
+    (DEST_PHOTOS, "Fotos de la família (pantalla de la sala)"),
+    (DEST_REVIEW, "Fotos per revisar"),
+    (DEST_VIDEO, "Vídeos per editar"),
+    ("Divermax", "Divermax"),
+    ("Divermax/CAMARA", "Divermax · càmera"),
+    ("Divermax/DRON", "Divermax · dron"),
+]
+UPLOAD_DIRS = set(k for k, _ in UPLOAD_CHOICES)
+
+# RAW de càmera: es desen tal com arriben, sense convertir.
+RAW_EXT = ("arw", "cr2", "cr3", "nef", "dng", "raf", "orf", "rw2", "srw", "pef")
 
 
 def log(msg):
@@ -112,6 +141,10 @@ class PhotoHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+ACTIVE = 0
+ACTIVE_LOCK = threading.Lock()
+
+
 # ------------------------------------------------------------------- pàgines
 
 CSS = """
@@ -140,20 +173,28 @@ CSS = """
     color:#bbf7d0;border-radius:16px;padding:16px;text-align:center;font-size:17px}
   .done small{display:block;color:rgba(255,255,255,.6);font-size:14px;margin-top:6px}
   .note{margin-top:26px;color:rgba(255,255,255,.38);font-size:13px;line-height:1.6}
+  .lbl{display:block;color:rgba(255,255,255,.5);font-size:13px;margin:0 0 8px}
+  select{width:100%;background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.16);
+    border-radius:14px;padding:14px 16px;font-size:16px;margin:0 0 18px;
+    -webkit-appearance:none;appearance:none}
+  .to{font-size:12px;color:rgba(255,255,255,.38);margin-top:7px}
 """
 
 JS_COMMON = """
+  var sel = document.getElementById('dir');
   var list = document.getElementById('list');
   var done = document.getElementById('done');
   var input = document.getElementById('file');
   var drop = document.getElementById('drop');
   var pending = 0, total = 0, okCount = 0;
+  var CHUNK = 4 * 1024 * 1024;
 
-  function row(name) {
+  function row(name, dest) {
     var li = document.createElement('li');
     li.innerHTML = '<div class="row"><span class="nm"></span><span class="st">esperant</span></div>' +
-                   '<div class="bar"><i></i></div>';
+                   '<div class="bar"><i></i></div><div class="to"></div>';
     li.querySelector('.nm').textContent = name;
+    li.querySelector('.to').textContent = dest;
     list.appendChild(li);
     return li;
   }
@@ -164,39 +205,76 @@ JS_COMMON = """
   }
 
   function send(file) {
-    var li = row(file.name);
+    var dest = sel.value;
+    var li = row(file.name, sel.options[sel.selectedIndex].text);
     var bar = li.querySelector('.bar i');
     var st = li.querySelector('.st');
-    var xhr = new XMLHttpRequest();
-    xhr.open('POST', location.pathname, true);
-    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-    xhr.upload.onprogress = function (e) {
-      if (!e.lengthComputable) return;
-      var p = Math.round(100 * e.loaded / e.total);
-      bar.style.width = p + '%';
-      st.textContent = human(e.loaded) + ' / ' + human(e.total);
-    };
-    xhr.onload = function () {
-      pending--;
-      if (xhr.status >= 200 && xhr.status < 300) {
-        bar.style.width = '100%';
-        st.textContent = 'feta';
-        okCount++;
-      } else {
-        li.classList.add('err');
-        var m = '';
-        try { m = (JSON.parse(xhr.responseText) || {}).error || ''; } catch (e) {}
-        st.textContent = m || ('error ' + xhr.status);
-      }
-      finish();
-    };
-    xhr.onerror = function () {
+    var id = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+    var offset = 0, tries = 0;
+
+    function fail(msg) {
       pending--;
       li.classList.add('err');
-      st.textContent = 'sense connexió';
+      st.textContent = msg || 'error';
       finish();
-    };
-    xhr.send(file);
+    }
+
+    function step() {
+      var slice = file.slice(offset, Math.min(offset + CHUNK, file.size));
+      var q = '?upload=' + encodeURIComponent(id) +
+              '&offset=' + offset +
+              '&size=' + file.size +
+              '&dir=' + encodeURIComponent(dest) +
+              '&name=' + encodeURIComponent(file.name);
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', location.pathname + q, true);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.timeout = 180000;
+      xhr.upload.onprogress = function (e) {
+        if (!e.lengthComputable) return;
+        var p = Math.round(100 * (offset + e.loaded) / file.size);
+        bar.style.width = p + '%';
+        st.textContent = human(offset + e.loaded) + ' / ' + human(file.size);
+      };
+      xhr.onload = function () {
+        if (xhr.status === 409) {
+          // el servidor i el navegador no van pel mateix compte: reprenem on es va quedar
+          var r = {};
+          try { r = JSON.parse(xhr.responseText) || {}; } catch (e) {}
+          offset = r.offset || 0;
+          return step();
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          offset += slice.size;
+          bar.style.width = Math.round(100 * offset / file.size) + '%';
+          st.textContent = human(offset) + ' / ' + human(file.size);
+          if (offset >= file.size) {
+            pending--;
+            bar.style.width = '100%';
+            st.textContent = 'feta';
+            okCount++;
+            return finish();
+          }
+          return step();
+        }
+        var m = '';
+        try { m = (JSON.parse(xhr.responseText) || {}).error || ''; } catch (e) {}
+        fail(m || ('error ' + xhr.status));
+      };
+      xhr.onerror = xhr.ontimeout = function () {
+        tries++;
+        if (tries <= 3) {
+          st.textContent = 'reintentant...';
+          setTimeout(step, 1200 * tries);
+        } else {
+          fail('sense connexió');
+        }
+      };
+      xhr.send(slice);
+    }
+
+    if (!file.size) { fail('el fitxer és buit'); return; }
+    step();
   }
 
   function finish() {
@@ -230,46 +308,56 @@ JS_COMMON = """
 """
 
 
-def page(title, lead, pick_label, accept_attr, accept_js, done_line, done_small, note):
+def page(kind):
+    if kind == "video":
+        title = "Vídeos i material"
+        lead = ("Tria els vídeos o les fotos que vols enviar. Poden ser molt grans: "
+                "fins a 8 GB per fitxer. Deixa el mòbil amb la pantalla encesa i, si pots, amb Wi-Fi.")
+        pick_label = "Tria vídeos o fotos"
+        done_small = "Ja els tinc. Els revisaré i els editaré."
+        default_dir = DEST_VIDEO
+    else:
+        title = "Fotos per a la sala"
+        lead = ("Tria les fotos que vols que surtin a la pantalla de casa. Pots triar-ne "
+                "diverses alhora, també les HEIC de l'iPhone i els RAW de la càmera.")
+        pick_label = "Tria fotos"
+        done_small = "Les fotos sortiran a la pantalla en uns minuts."
+        default_dir = DEST_REVIEW if os.path.exists(REVIEW_FLAG) else DEST_PHOTOS
+
+    opts = []
+    for key, label in UPLOAD_CHOICES:
+        sel = " selected" if key == default_dir else ""
+        opts.append('<option value="' + key + '"' + sel + '>' + label + '</option>')
+
+    accept_attr = "image/*,video/*,.arw,.cr2,.cr3,.nef,.dng,.raf,.orf,.rw2"
+    accept_js = ("/^(image|video)\\//.test(f.type) || "
+                 "/\\.(jpe?g|png|webp|heic|heif|arw|cr2|cr3|nef|dng|raf|orf|rw2|"
+                 "mp4|mov|m4v|webm)$/i.test(f.name)")
+    note = ("Màxim 8 GB per fitxer. Acceptem JPG, PNG, WebP, HEIC i RAW de càmera "
+            "(ARW, CR2, CR3, NEF, DNG). Les fotos HEIC les convertim nosaltres a JPEG. "
+            "Si una pujada es talla, torna a triar el mateix fitxer i continua on era.")
+
     return ("<!doctype html>\n<html lang=\"ca\">\n<head>\n<meta charset=\"utf-8\">\n"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n"
             "<meta name=\"theme-color\" content=\"#0b0d10\">\n"
             "<title>" + title + "</title>\n<style>" + CSS + "</style>\n</head>\n<body>\n<main>\n"
             "  <h1>" + title + "</h1>\n"
             "  <p class=\"lead\">" + lead + "</p>\n\n"
+            "  <label class=\"lbl\" for=\"dir\">On els vull desar</label>\n"
+            "  <select id=\"dir\">" + "".join(opts) + "</select>\n\n"
             "  <label class=\"pick\">" + pick_label + "\n"
             "    <input id=\"file\" type=\"file\" accept=\"" + accept_attr + "\" multiple hidden>\n"
             "  </label>\n"
             "  <div class=\"drop\" id=\"drop\">O arrossega'ls aquí</div>\n\n"
             "  <ul id=\"list\"></ul>\n"
-            "  <div class=\"done\" id=\"done\" hidden>" + done_line + "<small>" + done_small + "</small></div>\n"
+            "  <div class=\"done\" id=\"done\" hidden>Fet, gràcies!<small>" + done_small + "</small></div>\n"
             "  <p class=\"note\">" + note + "</p>\n"
             "</main>\n<script>\n(function () {\n" + JS_COMMON.replace("ACCEPT", accept_js) +
             "})();\n</script>\n</body>\n</html>\n")
 
 
-PAGE_PHOTOS = page(
-    "Fotos per a la sala",
-    "Tria les fotos que vols que surtin a la pantalla de casa. Pots triar-ne diverses alhora, també les HEIC de l'iPhone.",
-    "Tria fotos",
-    "image/jpeg,image/png,image/webp,image/heic,image/heif",
-    "/^image\\//.test(f.type) || /\\.(jpe?g|png|webp|heic|heif)$/i.test(f.name)",
-    "Fet, gràcies!",
-    "Les fotos sortiran a la pantalla en uns minuts.",
-    "Màxim 25 MB per foto. Les fotos HEIC de l'iPhone les convertim nosaltres.",
-)
-
-PAGE_VIDEO = page(
-    "Vídeos per editar",
-    "Tria els vídeos que vols que editem. Poden ser grans: fins a 2 GB per vídeo. "
-    "Deixa el mòbil amb la pantalla encesa i, si pots, amb Wi-Fi.",
-    "Tria vídeos",
-    "video/mp4,video/quicktime,video/webm",
-    "/^video\\//.test(f.type) || /\\.(mp4|mov|m4v|webm)$/i.test(f.name)",
-    "Fet, gràcies!",
-    "Ja els tinc. Els revisaré i els editaré.",
-    "Màxim 2 GB per vídeo. Si un vídeo molt gran falla a mitges, torna-ho a provar amb Wi-Fi i la pantalla encesa.",
-)
+PAGE_PHOTOS = page("fotos")
+PAGE_VIDEO = page("video")
 
 
 # --------------------------------------------------------------- límits i fitxers
@@ -301,9 +389,72 @@ def read_token():
         return ""
 
 
+def photos_dest_name():
+    return DEST_REVIEW if os.path.exists(REVIEW_FLAG) else DEST_PHOTOS
+
+
 def photos_dest():
-    name = DEST_REVIEW if os.path.exists(REVIEW_FLAG) else DEST_PHOTOS
-    return ensure_dir(name)
+    return ensure_dir(photos_dest_name())
+
+
+def upload_dir(key):
+    """Carpeta de destí a partir del nom que envia la pàgina, o None.
+
+    Només valen les carpetes de UPLOAD_CHOICES: no hi ha manera d'escriure
+    fora de ROOT encara que arribi un ?dir= amb intenció de sortir-ne.
+    """
+    key = str(key or "").strip().strip("/")
+    if key not in UPLOAD_DIRS:
+        return None
+    p = safe_path(key)
+    if p is None or os.path.abspath(p) == ROOT or os.path.islink(p):
+        return None
+    try:
+        os.makedirs(p, exist_ok=True)
+    except OSError:
+        return None
+    real_root = os.path.realpath(ROOT)
+    rp = os.path.realpath(p)
+    if rp != real_root and not rp.startswith(real_root + os.sep):
+        return None
+    return p
+
+
+def part_dir():
+    d = os.path.join(ROOT, PART_DIR_NAME)
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+def valid_upload_id(uid):
+    uid = str(uid or "")
+    if uid.startswith(".") or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", uid):
+        return False
+    return True
+
+
+def final_name(hint, ext, unique=False):
+    """Nom final del fitxer: puja-<nom original>.<ext>, sense res perillós."""
+    stem = ""
+    if hint:
+        base = os.path.basename(str(hint).replace("\\", "/"))
+        stem = os.path.splitext(base)[0]
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip(".-_ ")[:60]
+    if not stem:
+        stem = time.strftime("%Y%m%d-%H%M%S")
+    if unique:
+        stem = stem + "-" + secrets.token_hex(3)
+    return "puja-" + stem + "." + ext
+
+
+def _unlink(p):
+    try:
+        os.unlink(p)
+    except OSError:
+        pass
 
 
 def ensure_dir(name):
@@ -344,6 +495,31 @@ def sniff_video(head):
             return "webm"
         return None
     return None
+
+
+def sniff_raw(head, name):
+    """Reconeix un RAW de càmera per l'extensió i la capçalera.
+
+    Els RAW no tenen una firma pròpia fàcil: gairebé tots són TIFF
+    (ARW, CR2, NEF, DNG, RW2...), el CR3 de Canon és un contenidor ISO BMFF
+    i el RAF de Fuji comença per "FUJIFILM". Per això primer mirem que
+    l'extensió ho digui i després que la capçalera hi quadri.
+    """
+    ext = os.path.splitext(str(name or ""))[1].lower().lstrip(".")
+    if ext not in RAW_EXT:
+        return None
+    if head[:4] in (b"II*\x00", b"MM\x00*"):        # TIFF: ARW, CR2, NEF, DNG, RW2
+        return ext
+    if len(head) >= 12 and head[4:8] == b"ftyp" and head[8:12] == b"crx ":
+        return "cr3"
+    if head[:8] == b"FUJIFILM":                        # RAF
+        return "raf"
+    return None
+
+
+def sniff_any(head, name):
+    """Quin tipus de fitxer és, o None si no el sabem llegir."""
+    return sniff_image(head) or sniff_raw(head, name) or sniff_video(head)
 
 
 def heic_chain():
@@ -417,7 +593,18 @@ def convert_heic(src, dst):
 
 class UploadHandler(http.server.BaseHTTPRequestHandler):
     server_version = "SalaFotos"
-    timeout = 120          # si una pujada s'encalla 2 minuts, es talla i s'esborra el temporal
+    timeout = 600         # un tros de 4 MB per una connexió lenta pot trigar; si s'encalla del tot, es talla
+
+    def handle_one_request(self):
+        """Compta les peticions en curs, per poder plegar sense tallar cap pujada."""
+        global ACTIVE
+        with ACTIVE_LOCK:
+            ACTIVE += 1
+        try:
+            super().handle_one_request()
+        finally:
+            with ACTIVE_LOCK:
+                ACTIVE -= 1
 
     def log_message(self, *a):
         pass
@@ -631,7 +818,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         # original de la familia.
         if folder == DEST_VIDEO:
             pass
-        elif folder in (DEST_PHOTOS, DEST_REVIEW) and name and name.startswith("puja-"):
+        elif folder in UPLOAD_DIRS and name and name.startswith("puja-"):
             pass
         else:
             self._json(403, {"error": "aquesta foto no es pot esborrar des d'aqui"})
@@ -661,10 +848,31 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
+    def _info(self):
+        """GET /info/<token>: versió i carpetes, per comprovar què hi ha posat."""
+        u = urllib.parse.urlparse(self.path)
+        parts = [p for p in u.path.strip("/").split("/") if p]
+        if len(parts) != 2 or parts[0] != "info":
+            return None
+        tok = read_token()
+        if not tok or not secrets.compare_digest(parts[1], tok):
+            return None
+        return {"version": SALA_SERVER_VERSION,
+                "root": ROOT,
+                "dirs": [k for k, _ in UPLOAD_CHOICES],
+                "max_file": MAX_FILE,
+                "chunk": CHUNK_UP,
+                "raw": list(RAW_EXT),
+                "heic": HEIC_CHAIN}
+
     def do_GET(self):
         dl = self._download_parts()
         if dl is not None:
             self._download(*dl)
+            return
+        info = self._info()
+        if info is not None:
+            self._json(200, info)
             return
         kind = self._kind()
         if kind == "fotos":
@@ -674,17 +882,117 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def _drain_body(self, n, cap=32 * 1024 * 1024):
+        """Buidar el cos que encara arriba abans de respondre un error.
+
+        Si responem i tanquem sense llegir el tros, el navegador es troba un
+        trencament de canonada i ho ensenya com un error de xarxa en lloc del
+        missatge de debò.
+        """
+        left = min(n, cap)
+        try:
+            while left > 0:
+                chunk = self.rfile.read(min(CHUNK, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass
+
+    def _write_part(self, part, n):
+        """Afegeix n bytes del cos de la petició al temporal. True si hi són tots."""
+        got = 0
+        try:
+            with open(part, "ab") as f:
+                while got < n:
+                    chunk = self.rfile.read(min(CHUNK, n - got))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+        except OSError as e:
+            log("no s'ha pogut escriure el temporal: %s" % e)
+            return False
+        return got == n
+
+    def _finish_upload(self, part, dest, dest_key, name_hint, kind, uid=None):
+        """El fitxer ja hi és sencer al temporal: el comprova, el converteix i el desa."""
+        try:
+            with open(part, "rb") as f:
+                head = f.read(96)
+        except OSError:
+            head = b""
+        ext = sniff_any(head, name_hint)
+        if not ext:
+            _unlink(part)
+            self._json(415, {"error": "aquest fitxer no sembla una foto, un RAW ni un vídeo "
+                                      "que sapiguem llegir"})
+            return
+        if ext == "heic":
+            # Les fotos de l'iPhone arriben en HEIC i el navegador de la sala no
+            # les sap ensenyar: es converteixen a JPEG abans de desar-les.
+            jpg = part + ".jpg"
+            if not convert_heic(part, jpg):
+                _unlink(part)
+                _unlink(jpg)
+                self._json(415, {"error": "no s'ha pogut convertir aquesta foto HEIC"})
+                return
+            _unlink(part)
+            part = jpg
+            ext = "jpg"
+            log("HEIC convertit a JPEG (%d bytes)" % os.path.getsize(part))
+        limiter = self.server.video_limiter if kind == "video" else self.server.photo_limiter
+        if not limiter.allow():
+            _unlink(part)
+            self._json(429, {"error": "massa pujades de cop, espera una estona"})
+            return
+        name = final_name(name_hint, ext)
+        path = os.path.join(dest, name)
+        if os.path.exists(path):
+            name = final_name(name_hint, ext, unique=True)
+            path = os.path.join(dest, name)
+        try:
+            size = os.path.getsize(part)
+            os.replace(part, path)
+        except OSError as e:
+            _unlink(part)
+            self._json(500, {"error": "no s'ha pogut desar (%s)" % e})
+            return
+        log("%s -> %s/%s (%d bytes)" % (kind, dest_key, name, size))
+        if uid:
+            # Deixem una nota que aquesta pujada ja està feta: si la resposta es
+            # perd pel camí i el mòbil repeteix l'últim tros, no volem un duplicat.
+            try:
+                with open(os.path.join(part_dir(), uid + ".done"), "w", encoding="utf-8") as f:
+                    json.dump({"name": name, "dir": dest_key, "bytes": size}, f)
+            except OSError:
+                pass
+        self._json(200, {"ok": True, "name": name, "dir": dest_key, "bytes": size})
+
     def do_POST(self):
         kind = self._kind()
         if not kind:
             self.send_error(404)
             return
-        video = kind == "video"
-        limit = MAX_VIDEO if video else MAX_PHOTO
-        limiter = self.server.video_limiter if video else self.server.photo_limiter
-        if not limiter.allow():
-            self._json(429, {"error": "massa pujades de cop, espera una estona"})
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+
+        def one(key, default=""):
+            return (q.get(key) or [default])[0]
+
+        want = one("dir") or (DEST_VIDEO if kind == "video" else photos_dest_name())
+        dest = upload_dir(want)
+        if dest is None:
+            self._json(400, {"error": "aquesta carpeta no es pot fer servir"})
             return
+
+        try:
+            total = int(one("size") or 0)
+        except ValueError:
+            total = 0
+        uid = one("upload")
+        chunked = bool(uid) and total > 0
+
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -692,76 +1000,76 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         if n <= 0:
             self._json(400, {"error": "no ha arribat cap fitxer"})
             return
-        if n > limit:
-            self._json(413, {"error": "el fitxer és massa gran (màxim %s)" % ("2 GB" if video else "25 MB")})
-            return
 
-        dest = ensure_dir(DEST_VIDEO) if video else photos_dest()
-        tmp = os.path.join(dest, ".tmp-" + secrets.token_hex(6))
-        head = b""
-        got = 0
-        try:
-            with open(tmp, "wb") as f:
-                while got < n:
-                    chunk = self.rfile.read(min(CHUNK, n - got))
-                    if not chunk:
-                        break
-                    if len(head) < 64:
-                        head += chunk[:64 - len(head)]
-                    f.write(chunk)
-                    got += len(chunk)
-        except OSError as e:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            self._json(500, {"error": "no s'ha pogut desar (%s)" % e})
-            return
-        if got != n:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            self._json(400, {"error": "la pujada s'ha tallat a mitges, torna-ho a provar"})
-            return
-        ext = sniff_video(head) if video else sniff_image(head)
-        if not ext:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            self._json(415, {"error": "això no és un vídeo MP4/MOV/WebM" if video
-                             else "això no és una foto JPG, PNG o WebP (ni un HEIC)"})
-            return
-        if ext == "heic":
-            # Les fotos de l'iPhone arriben en HEIC i el navegador de la sala no
-            # les sap ensenyar: es converteixen a JPEG abans de desar-les.
-            jpg = tmp + ".jpg"
-            if not convert_heic(tmp, jpg):
-                for f in (tmp, jpg):
-                    try:
-                        os.unlink(f)
-                    except OSError:
-                        pass
-                self._json(415, {"error": "no s'ha pogut convertir aquesta foto HEIC"})
+        if chunked:
+            if not valid_upload_id(uid):
+                self._drain_body(n)
+                self._json(400, {"error": "identificador de pujada no vàlid"})
+                return
+            if total > MAX_FILE:
+                self._drain_body(n)
+                self._json(413, {"error": "el fitxer és massa gran (màxim 8 GB)"})
                 return
             try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            tmp = jpg
-            ext = "jpg"
-            log("HEIC convertit a JPEG (%d bytes)" % os.path.getsize(tmp))
-        name = "%s-%s-%s.%s" % ("video" if video else "puja",
-                                time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3), ext)
-        path = os.path.join(dest, name)
-        try:
-            os.replace(tmp, path)
-        except OSError as e:
-            self._json(500, {"error": "no s'ha pogut desar (%s)" % e})
+                offset = int(one("offset") or 0)
+            except ValueError:
+                offset = 0
+            if offset < 0 or offset > total:
+                self._drain_body(n)
+                self._json(400, {"error": "posició de pujada no vàlida"})
+                return
+            part = os.path.join(part_dir(), uid + ".part")
+            fet = os.path.getsize(part) if os.path.exists(part) else 0
+            if fet == 0:
+                # Si aquesta pujada ja va acabar i el client repeteix l'últim tros
+                # (perquè s'ha perdut la resposta), li tornem el mateix resultat.
+                marker = os.path.join(part_dir(), uid + ".done")
+                if os.path.exists(marker):
+                    try:
+                        with open(marker, "r", encoding="utf-8") as f:
+                            previ = json.load(f)
+                    except (OSError, ValueError):
+                        previ = {}
+                    if previ.get("name"):
+                        self._json(200, {"ok": True, "name": previ["name"],
+                                         "dir": previ.get("dir", want),
+                                         "bytes": previ.get("bytes", total),
+                                         "repetit": True})
+                        return
+            if offset != fet:
+                # el navegador i el servidor no van pel mateix compte: que reprengui
+                self._drain_body(n)
+                self._json(409, {"error": "desfasat", "offset": fet, "size": total})
+                return
+            if n > total - offset:
+                self._drain_body(n)
+                self._json(400, {"error": "el tros és més gran del que queda"})
+                return
+            if not self._write_part(part, n):
+                self._json(400, {"error": "la pujada s'ha tallat a mitges, torna-ho a provar"})
+                return
+            fet = os.path.getsize(part)
+            if fet < total:
+                self._json(200, {"ok": True, "received": fet, "size": total})
+                return
+            self._finish_upload(part, dest, want, one("name"), kind, uid)
             return
-        log("%s %s (%d bytes)" % ("vídeo" if video else "foto", name, got))
-        self._json(200, {"ok": True, "name": name})
+
+        # Pujada d'un sol cop (la d'abans, per si algun navegador té la pàgina
+        # vella a la memòria cau): un POST amb el fitxer sencer.
+        limit = MAX_VIDEO if kind == "video" else MAX_PHOTO
+        if n > limit:
+            self.close_connection = True
+            self._json(413, {"error": "el fitxer és massa gran (màxim %s); "
+                                      "recarrega la pàgina per pujar-lo a trossos"
+                                      % ("2 GB" if kind == "video" else "25 MB")})
+            return
+        part = os.path.join(part_dir(), secrets.token_hex(8) + ".part")
+        if not self._write_part(part, n):
+            _unlink(part)
+            self._json(400, {"error": "la pujada s'ha tallat a mitges, torna-ho a provar"})
+            return
+        self._finish_upload(part, dest, want, one("name"), kind)
 
 
 # --------------------------------------------------------------------- engegada
@@ -789,11 +1097,11 @@ class UploadServer(http.server.ThreadingHTTPServer):
 def sweep_tmp():
     """Esborra temporals de pujades que es van quedar a mitges fa més d'un dia."""
     cutoff = time.time() - 86400
-    for name in (DEST_PHOTOS, DEST_REVIEW, DEST_VIDEO):
+    for name in sorted(UPLOAD_DIRS | {PART_DIR_NAME}):
         d = os.path.join(ROOT, name)
         try:
             for n in os.listdir(d):
-                if n.startswith(".tmp-"):
+                if n.startswith(".tmp-") or n.endswith(".part"):
                     p = os.path.join(d, n)
                     if os.path.getmtime(p) < cutoff:
                         os.unlink(p)
@@ -801,14 +1109,45 @@ def sweep_tmp():
             pass
 
 
+def install_signals(upload, photos):
+    """SIGTERM: acaba les peticions en curs i plega (per actualitzar sense tallar res)."""
+    def bye(signum, frame):
+        log("arriba el senyal %d: acabo les peticions en curs i plego" % signum)
+        threading.Thread(target=_drain, args=(upload, photos), daemon=True).start()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, bye)
+        except (ValueError, OSError):
+            pass
+
+
+def _drain(upload, photos):
+    for srv in (upload, photos):
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+    t0 = time.time()
+    n = 0
+    while time.time() - t0 < 25:
+        with ACTIVE_LOCK:
+            n = ACTIVE
+        if n == 0:
+            break
+        time.sleep(0.3)
+    log("plego (quedaven %d peticions)" % n)
+    os._exit(0)
+
+
 def main():
     sweep_tmp()
     tok = read_token()
     if tok:
+        log("versió %s" % SALA_SERVER_VERSION)
         log("fotos:  /puja/%s" % tok)
         log("vídeos: /puja-video/%s" % tok)
         log("baixa:  /baixa/%s  (llista) i /baixa/%s/<nom>  (?dir=fotos-familia)" % (tok, tok))
-        log("esborrar: DELETE /baixa/%s/<nom>  (només per-editar)" % tok)
+        log("esborrar: DELETE /baixa/%s/<nom>  (els que han pujat les pàgines)" % tok)
+        log("info:   /info/%s" % tok)
+        log("destins: %s" % ", ".join(k for k, _ in UPLOAD_CHOICES))
         log("HEIC: conversors %s" % (", ".join(HEIC_CHAIN) or "CAP (les fotos HEIC no es podran pujar)"))
     else:
         log("ATENCIÓ: no hi ha token a %s; les pàgines de pujada no respondran" % TOKEN_FILE)
@@ -816,6 +1155,7 @@ def main():
     log("pujada a http://127.0.0.1:%d (fotos -> %s, vídeos -> %s)" % (PORT_UPLOAD, DEST_PHOTOS, DEST_VIDEO))
     photos = PhotosServer(("0.0.0.0", PORT_PHOTOS), PhotoHandler)
     upload = UploadServer(("127.0.0.1", PORT_UPLOAD), UploadHandler)
+    install_signals(upload, photos)
     threading.Thread(target=upload.serve_forever, daemon=True).start()
     photos.serve_forever()
 
