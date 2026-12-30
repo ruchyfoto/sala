@@ -171,6 +171,18 @@
   .pkbar .btn.on{ background:#1db954; color:#06110a; border-color:transparent; font-weight:700; }
   .pkrow .pkn{ width:24px; text-align:right; color:var(--muted); font-size:13px; flex:0 0 auto; }
   .pkrow .chev{ color:var(--muted); font-size:20px; padding-left:6px; flex:0 0 auto; }
+  #pair{ position:fixed; inset:0; z-index:60; display:none; align-items:center; justify-content:center;
+    padding:clamp(14px,4vw,40px); background:rgba(4,5,7,.78); -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px); }
+  #pair.on{ display:flex; }
+  #paircard{ width:min(560px,100%); background:#101216; border:1px solid rgba(255,255,255,.10); border-radius:24px;
+    padding:24px; text-align:center; box-shadow:0 30px 90px rgba(0,0,0,.6); }
+  #paircard h2{ font-size:20px; margin:0 0 6px; text-transform:none; letter-spacing:0; color:#fff; }
+  #paircard p{ color:var(--muted); font-size:15px; line-height:1.5; margin:0 0 16px; }
+  #pairqr{ background:#fff; border-radius:16px; padding:14px; display:inline-block; line-height:0; }
+  #pairqr svg{ width:min(260px,56vw); height:auto; }
+  #pairurl{ font-size:12px; color:var(--muted); word-break:break-all; margin-top:12px; }
+  #pairstat{ margin-top:14px; font-size:14px; color:var(--muted); min-height:20px; }
+  #pair .btn{ margin-top:18px; }
   .pksec{ padding:16px 14px 6px; font-size:12px; letter-spacing:.18em; text-transform:uppercase; color:var(--muted); }
   .pkrow{ display:flex; align-items:center; gap:14px; width:100%; padding:9px 12px; border:0; border-radius:16px;
     background:none; color:#fff; text-align:left; cursor:pointer; font-family:inherit; }
@@ -338,6 +350,15 @@
 
   <div id="tapzone"></div>
 
+  <div id="pair"><div id="paircard">
+    <h2 id="pairtitle">Connecta Spotify amb el mòbil</h2>
+    <p id="pairtext">Escaneja el codi amb la càmera del mòbil i autoritza Spotify allà. La sessió arribarà sola a aquesta pantalla.</p>
+    <div id="pairqr"></div>
+    <div id="pairurl"></div>
+    <div id="pairstat"></div>
+    <button class="btn ghost" id="pair-close" type="button">Tanca</button>
+  </div></div>
+
   <button id="gear" title="Ajustos"><svg viewBox="0 0 24 24"><path d="M19.14 12.94a7.07 7.07 0 000-1.88l2.03-1.58a.5.5 0 00.12-.64l-1.92-3.32a.5.5 0 00-.6-.22l-2.39.96a7.03 7.03 0 00-1.63-.94l-.36-2.54a.5.5 0 00-.5-.42h-3.84a.5.5 0 00-.5.42l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 00-.6.22L2.65 8.84a.5.5 0 00.12.64l2.03 1.58a7.07 7.07 0 000 1.88L2.77 14.5a.5.5 0 00-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.04.24.25.42.5.42h3.84c.25 0 .46-.18.5-.42l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 00-.12-.64l-2.03-1.58zM12 15.6A3.6 3.6 0 1112 8.4a3.6 3.6 0 010 7.2z"/></svg></button>
 </div>
 
@@ -410,6 +431,7 @@
     <div>
       <div class="lbl">Reproductor en aquesta pantalla</div>
       <div class="sub" id="spotify-sub">Connecta el compte i la tauleta apareixerà a Spotify com un altaveu més.</div>
+      <button class="btn" id="sp-qr" type="button" style="margin-top:12px">Connecta amb el mòbil (QR)</button>
     </div>
     <button class="btn" id="sp-connect">Connecta</button>
   </div>
@@ -483,6 +505,7 @@
 <input type="file" id="fileinput" accept="image/*" multiple hidden>
 
 <script src="config.js?v=1.7.8"></script>
+<script src="qr.js?v=1"></script>
 <script>
 /* ============================================================
    Sala — pantalla de l'habitació
@@ -491,7 +514,7 @@
   "use strict";
 
   const CFG = Object.assign({
-    version: "1.8.1",
+    version: "1.9.0",
     spotify: { clientId: "", deviceName: "Sala", autoTransfer: true,
       scopes: "streaming user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative" },
     photos: { json: "photos.json", refreshMinutes: 30,
@@ -522,6 +545,8 @@
     npVol: $("#np-vol"), npVolRange: $("#np-vol-range"),
     gear: $("#gear"), sheet: $("#sheet"), toast: $("#toast"), file: $("#fileinput"),
     picker: $("#picker"), pkList: $("#pk-list"), pkMsg: $("#pk-msg"), pkSearch: $("#pk-search"),
+    pair: $("#pair"), pairTitle: $("#pairtitle"), pairText: $("#pairtext"), pairQr: $("#pairqr"),
+    pairUrl: $("#pairurl"), pairStat: $("#pairstat"), pairClose: $("#pair-close"),
     scrim: $("#scrim")
   };
 
@@ -1000,6 +1025,108 @@
     });
   }
 
+  /* ---------- aparellament per QR ----------
+     La tauleta demana un codi al servidor de casa, ensenya el QR, i el mòbil
+     fa el PKCE i hi deixa els tokens. La tauleta els recull un sol cop. */
+  function pairBase() {
+    const u = String((CFG.photos.cloud && CFG.photos.cloud.url) || "").replace(/\/+$/, "");
+    return u;
+  }
+
+  function pairShow(title, text, html, url, status) {
+    el.pair.classList.add("on");
+    el.pairTitle.textContent = title;
+    el.pairText.textContent = text;
+    el.pairQr.innerHTML = html || "";
+    el.pairQr.style.display = html ? "inline-block" : "none";
+    el.pairUrl.textContent = url || "";
+    el.pairStat.textContent = status || "";
+  }
+
+  function pairQrSvg(text) {
+    try {
+      const q = qrcode(0, "M");
+      q.addData(text);
+      q.make();
+      return q.createSvgTag({ cellSize: 5, margin: 2 });
+    } catch (e) { return ""; }
+  }
+
+  let pairTimer = 0;
+
+  async function pairStart() {
+    const base = pairBase();
+    if (!base) { toast("Cal el servidor de fotos per aparellar el mòbil.", 5000); return; }
+    pairShow("Connecta Spotify amb el mòbil", "Preparant el codi…", "", "", "");
+    let j = null;
+    try {
+      const r = await fetch(base + "/parella/nova", { method: "POST" });
+      if (r.ok) j = await r.json();
+    } catch (e) {}
+    if (!j || !j.id) { pairShow("Connecta Spotify amb el mòbil", "No he pogut demanar el codi al servidor de casa. Torna-ho a provar.", "", "", ""); return; }
+    const url = j.url || (location.origin + location.pathname + "?parella=" + j.id);
+    pairShow("Connecta Spotify amb el mòbil",
+      "Escaneja el codi amb la càmera del mòbil i autoritza Spotify allà. La sessió arribarà sola a aquesta pantalla.",
+      pairQrSvg(url), url, "Esperant el mòbil… (el codi val 5 minuts)");
+    clearInterval(pairTimer);
+    const started = Date.now();
+    pairTimer = setInterval(async () => {
+      if (Date.now() - started > 5 * 60000 + 15000) { clearInterval(pairTimer); el.pairStat.textContent = "El codi ha caducat. Tanca i torna a generar-lo."; return; }
+      let res = null;
+      try {
+        const r = await fetch(base + "/parella/" + encodeURIComponent(j.id), { cache: "no-store" });
+        if (r.ok) res = await r.json();
+      } catch (e) { return; }
+      if (!res) return;
+      if (res.estat === "fet" && res.tokens && res.tokens.refresh) {
+        clearInterval(pairTimer);
+        el.pairStat.textContent = "Connectat! Carregant la sessió…";
+        const tok = { access: res.tokens.access, refresh: res.tokens.refresh, exp: res.tokens.exp || (Date.now() + 3600000) };
+        const nm = (await spAccountName(tok.access)) || ("Compte " + (PROF.list.length + 1));
+        profAdd(nm, tok);
+        store.set("sp_tokens", tok);
+        setTimeout(() => location.reload(), 900);
+      } else if (res.estat === "caducat") {
+        clearInterval(pairTimer);
+        el.pairStat.textContent = "El codi ha caducat. Tanca i torna a generar-lo.";
+      }
+    }, 2000);
+  }
+
+  function pairClose() {
+    clearInterval(pairTimer);
+    el.pair.classList.remove("on");
+  }
+
+  /* ---------- el mòbil: pantalla per autoritzar ---------- */
+  function pairPhone(id) {
+    document.body.classList.add("nochrome");
+    pairShow("Connecta Spotify", "Autoritza el compte de Spotify i la sala quedarà connectada.", "", "", "");
+    el.pairUrl.textContent = "";
+    const b = document.createElement("button");
+    b.className = "btn"; b.type = "button"; b.textContent = "Autoritza Spotify";
+    b.addEventListener("click", () => spConnectPair(id));
+    el.pairQr.appendChild(b);
+    el.pairQr.style.display = "inline-block";
+    el.pairClose.style.display = "none";
+    el.pairText.textContent = "S'obrirà la pantalla de Spotify. Un cop autoritzat, torna aquí i la sala rebrà la sessió sola.";
+  }
+
+  async function spConnectPair(id) {
+    const { verifier, challenge } = await pkce();
+    const st = "pair:" + id + ":" + b64url(crypto.getRandomValues(new Uint8Array(8)));
+    store.set("sp_pkce", { verifier, state: st, at: Date.now() });
+    const u = new URL("https://accounts.spotify.com/authorize");
+    u.searchParams.set("client_id", CFG.spotify.clientId);
+    u.searchParams.set("response_type", "code");
+    u.searchParams.set("redirect_uri", redirectUri());
+    u.searchParams.set("code_challenge_method", "S256");
+    u.searchParams.set("code_challenge", challenge);
+    u.searchParams.set("scope", CFG.spotify.scopes);
+    u.searchParams.set("state", st);
+    location.href = u.toString();
+  }
+
   async function spHandleRedirect() {
     const p = new URLSearchParams(location.search);
     const code = p.get("code"), st = p.get("state"), err = p.get("error");
@@ -1017,6 +1144,25 @@
     });
     if (!r.ok) { toast("Spotify: no s'ha pogut connectar (" + r.status + ")", 5000); return; }
     const j = await r.json();
+    if (String(saved.state).indexOf("pair:") === 0) {
+      const pid = String(saved.state).split(":")[1] || "";
+      const tok = {
+        access: j.access_token,
+        refresh: j.refresh_token || "",
+        exp: Date.now() + (j.expires_in ? j.expires_in * 1000 : 3600000)
+      };
+      let ok = false;
+      try {
+        const rr = await fetch(pairBase() + "/parella/" + encodeURIComponent(pid), {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(tok)
+        });
+        ok = rr.ok;
+      } catch (e) {}
+      store.del("sp_pkce");
+      pairShow("Spotify connectat", ok ? "Ja està: la sala rebrà la sessió en un moment. Pots tancar aquesta pàgina." : "No he pogut entregar la sessió a la sala. Torna-ho a provar des de la pantalla.", "", "", "");
+      el.pairClose.style.display = "none";
+      return;
+    }
     const pending = store.get("sp_pending", "");
     store.del("sp_pending");
     if (pending === "new" || !profCurrent()) {
@@ -1792,6 +1938,8 @@
   el.npVolRange.addEventListener("pointerdown", () => { volHold = Date.now() + 4000; });
   el.npVolRange.addEventListener("pointerup", () => { volHold = Date.now() + 1800; });
   $("#np-browse").addEventListener("click", pkOpen);
+  $("#sp-qr").addEventListener("click", pairStart);
+  $("#pair-close").addEventListener("click", pairClose);
   $("#picker-close").addEventListener("click", pkClose);
   el.picker.addEventListener("click", (e) => { if (e.target === el.picker) pkClose(); });
   el.pkSearch.addEventListener("input", () => {
@@ -1883,6 +2031,8 @@
      Engegada
      ------------------------------------------------------------ */
   async function boot() {
+    const pairId = new URLSearchParams(location.search).get("parella");
+    if (pairId) { pairPhone(pairId); return; }
     document.body.classList.toggle("nochrome", !store.get("showClock", true));
     tickClock();
     loadTokens();
