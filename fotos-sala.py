@@ -58,7 +58,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.2.0"
+SALA_SERVER_VERSION = "2.2.1"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -429,7 +429,7 @@ JS_COMMON = """
   var updMsg = document.getElementById('updmsg');
   if (upd) upd.addEventListener('click', function () {
     if (running > 0 || queue.length) {
-      updMsg.textContent = 'espera que s\'acabin les pujades';
+      updMsg.textContent = "espera que s'acabin les pujades";
       return;
     }
     upd.disabled = true;
@@ -473,7 +473,7 @@ JS_COMMON = """
       upd.disabled = false;
     };
     xhr.onerror = xhr.ontimeout = function () {
-      updMsg.textContent = 'no s\'ha pogut demanar la actualització';
+      updMsg.textContent = "no s'ha pogut demanar la actualització";
       upd.disabled = false;
     };
     xhr.send();
