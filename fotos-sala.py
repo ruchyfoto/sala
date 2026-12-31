@@ -531,7 +531,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.11.7"
+SALA_SERVER_VERSION = "2.11.8"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -3071,6 +3071,9 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             ("procs", ["ps", "-axo", "user,pid,comm"]),
             ("sock445", ["netstat", "-an"]),
             ("smbd_bin", ["ls", "-l", "/usr/sbin/smbd"]),
+            ("smbdlog", ["log", "show", "--predicate", 'process == "smbd"', "--last", "15m", "--style", "compact"]),
+            ("nsmbconf", ["cat", "/etc/nsmb.conf"]),
+            ("smbguest", ["smbutil", "view", "-N", "//127.0.0.1"]),
             ("brew_smbd", ["ls", "-l", "/opt/homebrew/sbin/smbd"]),
             ("shares", ["sharing", "-l"]),
             ("sharepoints", ["dscl", ".", "-list", "/SharePoints"]),
@@ -3088,6 +3091,8 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 if nom == "procs":
                     txt = "\n".join(l for l in txt.splitlines()
                                     if any(k in l.lower() for k in ("smbd", "netbiosd", "samba")))
+                if nom == "smbdlog":
+                    txt = txt[-4500:]
                 if nom == "sock445":
                     txt = "\n".join(l for l in txt.splitlines() if ".445" in l)
                 out[nom] = {"codi": r.returncode, "sortida": txt.strip()[:4000]}
