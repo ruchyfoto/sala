@@ -531,7 +531,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.11.4"
+SALA_SERVER_VERSION = "2.11.5"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -2680,17 +2680,18 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             if it.get("lot"):
                 lt = LOTS.get(it.get("lot")) or {}
                 extra = " · lot: %s (%d)" % (lt.get("titol") or it.get("lot"), compta)
-            rows.append('<li data-sku="%s"><a class="u" href="/botiga/%s/vista" target="_blank">%s</a>'
-                        '<span class="m">%s · %s%s</span>'
-                        '<input class="et" data-sku="%s" value="%s" title="Títol">'
-                        '<input class="ep" data-sku="%s" type="number" min="1" step="1" value="%s" title="Preu (EUR)">'
-                        '<button class="g s" data-sku="%s">Desa</button>'
-                        '<button class="g" data-del="%s">Treu</button></li>'
-                        % (html.escape(sku), html.escape(sku), html.escape(it.get("titol") or sku),
-                           html.escape(preu + " EUR"), html.escape(it.get("dir") or ""),
-                           html.escape(it.get("fitxer") or ""), extra,
-                           html.escape(sku), html.escape(it.get("titol") or ""),
-                           html.escape(sku), html.escape(preu), html.escape(sku), html.escape(sku)))
+            rows.append('<li data-sku="' + html.escape(sku) + '">'
+                        '<a class="u" href="/botiga/' + html.escape(sku) + '/vista" target="_blank">'
+                        + html.escape(it.get("titol") or sku) + '</a>'
+                        '<span class="m">' + html.escape(preu + " EUR") + ' \u00b7 '
+                        + html.escape(it.get("dir") or "") + ' \u00b7 ' + html.escape(it.get("fitxer") or "")
+                        + html.escape(extra) + '</span>'
+                        '<input class="et" data-sku="' + html.escape(sku) + '" value="'
+                        + html.escape(it.get("titol") or "") + '" title="T\u00edtol">'
+                        '<input class="ep" data-sku="' + html.escape(sku) + '" type="number" min="1" step="1" value="'
+                        + html.escape(preu) + '" title="Preu (EUR)">'
+                        '<button class="g s" data-sku="' + html.escape(sku) + '">Desa</button>'
+                        '<button class="g" data-del="' + html.escape(sku) + '">Treu</button></li>')
         lrows = []
         for lid, lt in lots:
             n = sum(1 for v in SHOP.values() if v.get("lot") == lid)
