@@ -44,6 +44,8 @@ import threading
 import time
 import urllib.parse
 import zipfile
+import smtplib
+from email.message import EmailMessage
 
 ROOT = os.path.abspath(os.environ.get("FOTOS_ROOT", "/srv/nuvell"))
 PORT_PHOTOS = int(os.environ.get("FOTOS_PORT", "8099"))
@@ -120,6 +122,31 @@ ST.className="ok";ST.textContent="Fet. Pagament: "+(j.pagament?"activat":"encara
 document.getElementById("clau").value=""};
 </script></html>"""
 
+GMAIL_HTML = """<!doctype html><html lang="ca"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Correu de la botiga</title><style>
+body{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:560px;margin:0 auto;padding:40px 20px}h1{font-size:22px;margin:0 0 8px}
+p{color:#9aa0a6;font-size:14px}label{display:block;font-size:13px;color:#9aa0a6;margin:18px 0 6px}
+input{width:100%;box-sizing:border-box;padding:12px;border-radius:12px;border:1px solid #2a2e37;background:#14161b;color:#fff;font:inherit;letter-spacing:.12em}
+button{margin-top:16px;padding:12px 20px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}
+#st{font-size:14px;margin-top:16px;color:#9aa0a6}.ok{color:#7ee787}
+</style><main><h1>Correu de la botiga</h1>
+<p>Els correus de compra surten des de <b>__ADRECA__</b>. Per enviar-los cal una <b>contrasenya d'aplicació</b> de Google (no la del compte): a myaccount.google.com/apppasswords en crees una que es digui "botiga" i copies les 16 lletres que surten.</p>
+<p>Via de correu ara mateix: <b>__VIA__</b></p>
+<label>Contrasenya d'aplicació (16 lletres)</label>
+<input id="clau" autocomplete="off" spellcheck="false" placeholder="abcd efgh ijkl mnop">
+<button id="desa">Desa</button><div id="st"></div></main><script>
+const T=__TOK__, ST=document.getElementById("st");
+document.getElementById("desa").onclick=async()=>{ST.textContent="Desant…";ST.className="";
+const r=await fetch("/gmail/"+T,{method:"POST",headers:{"Content-Type":"application/json"},
+body:JSON.stringify({clau:document.getElementById("clau").value})});
+const j=await r.json().catch(()=>({}));
+if(!r.ok){ST.textContent=j.error||"No s'ha pogut desar";return}
+ST.className="ok";ST.textContent="Desada. Via de correu: "+(j.correu_via||"?");
+document.getElementById("clau").value=""};
+</script></html>"""
+
+
 ADMIN_BOTIGA = '<!doctype html><html lang="ca"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>Botiga</title><style>\nbody{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}\nmain{max-width:860px;margin:0 auto;padding:32px 20px 60px}\nh1{font-size:24px;margin:0 0 6px}h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:#9aa0a6;margin:34px 0 10px}\np.intro{color:#9aa0a6;font-size:14px;margin:0 0 8px}\nlabel{display:block;font-size:13px;color:#9aa0a6;margin:10px 0 4px}\ninput,select{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:12px;border:1px solid #2a2e37;background:#14161b;color:#fff;font:inherit}\n.row{display:flex;gap:12px;flex-wrap:wrap}.row>div{flex:1 1 180px}\nbutton{margin-top:14px;padding:11px 18px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}\nbutton.g{background:transparent;color:#fff;border:1px solid #2a2e37;font-weight:500;margin:0}\nbutton.s{background:#1f6feb;color:#fff;border:0}\nul{list-style:none;padding:0;margin:0}li{border-top:1px solid #1d2027;padding:12px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}\n.u{flex:1 1 200px;color:#8ab4f8;text-decoration:none;word-break:break-all;font-size:14px}\n.m{color:#9aa0a6;font-size:13px}\nli input.et{flex:1 1 200px;width:auto;padding:7px 10px;font-size:14px}\nli input.ep{flex:0 0 90px;width:90px;padding:7px 10px;font-size:14px}\nli button{padding:7px 12px;font-size:14px;margin:0}\n#msg{color:#9aa0a6;font-size:14px;min-height:20px;margin-top:10px}\n.box{border:1px solid #1d2027;border-radius:16px;padding:18px;margin-top:14px;background:#0e1015}\n</style><main>\n<h1>Botiga</h1>\n<p class="intro">Importa una carpeta sencera de cop, o afegeix peces d\'una en una.</p>\n\n<h2>Importa una carpeta</h2>\n<div class="box">\n<label>Carpeta</label><select id="idir">__OPTS__</select>\n<div class="row">\n<div><label>Preu per foto (EUR)</label><input id="ipreu" type="number" min="1" step="1" placeholder="15"></div>\n<div><label>Preu del lot sencer (EUR, opcional)</label><input id="ilot" type="number" min="1" step="1" placeholder="90"></div>\n</div>\n<div class="row">\n<div><label>Títol del lot (opcional)</label><input id="ititol" placeholder="Futsal, final de copa"></div>\n<div><label>Nota (opcional)</label><input id="inota" placeholder="Lliurament en 24 h"></div>\n</div>\n<button id="importa">Importa totes les fotos de la carpeta</button>\n<div id="imsg" class="m"></div>\n</div>\n\n<h2>Afegeix una peça</h2>\n<label>Títol de la peça</label><input id="titol" placeholder="Futsal, final de copa">\n<label>Carpeta</label><select id="dir">__OPTS__</select>\n<label>Fitxer</label><select id="fitxer"><option value="">(tria una carpeta)</option></select>\n<label>Preu (euros)</label><input id="preu" type="number" min="1" step="1" placeholder="25">\n<label>Nota (opcional)</label><input id="nota" placeholder="Original 6000x4000, lliurament en 24 h">\n<button id="fer">Afegeix a la botiga</button><div id="msg"></div>\n\n<h2>Lots</h2><ul id="llista-lots">__LOTS__</ul>\n\n<h2>Peces</h2><ul id="llista">__PECES__</ul>\n</main><script>\nconst T=__TOK__;\nconst M=document.getElementById("msg"), IM=document.getElementById("imsg");\nconst dirs=document.getElementById("dir"),fit=document.getElementById("fitxer");\nconst idir=document.getElementById("idir");\nasync function carrega(){fit.innerHTML="<option>Cargant…</option>";\nconst r=await fetch("/baixa/"+T+"?dir="+encodeURIComponent(dirs.value));\nif(!r.ok){fit.innerHTML="<option>No puc llegir la carpeta</option>";return}\nconst j=await r.json();fit.innerHTML="";\n(j.files||[]).forEach(f=>{const o=document.createElement("option");o.value=f.name;o.textContent=f.name;fit.appendChild(o)})}\ndirs.onchange=carrega;if(dirs.value)carrega();\nif(idir&&dirs.value)idir.value=dirs.value;\n\ndocument.getElementById("fer").onclick=async()=>{M.textContent="Desant…";\nconst b={titol:document.getElementById("titol").value,dir:dirs.value,fitxer:fit.value,\npreu:Number(document.getElementById("preu").value),nota:document.getElementById("nota").value};\nconst r=await fetch("/botiga/"+T,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});\nconst j=await r.json();if(!r.ok){M.textContent=j.error||"No s\'ha pogut desar";return}\nM.textContent="Afegida.";setTimeout(()=>location.reload(),900)};\n\ndocument.getElementById("importa").onclick=async()=>{\nconst b={dir:idir.value,preu:Number(document.getElementById("ipreu").value),\npreu_lot:Number(document.getElementById("ilot").value||0),\ntitol_lot:document.getElementById("ititol").value,\nnota:document.getElementById("inota").value};\nif(!(b.preu>0)){IM.textContent="Posa-hi un preu per foto.";return}\nIM.textContent="Important… pot trigar una mica.";\nconst r=await fetch("/botiga/"+T+"/importa",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});\nconst j=await r.json();if(!r.ok){IM.textContent=j.error||"No s\'ha pogut importar";return}\nIM.textContent="Fet: "+j.creades+" fotos afegides"+(j.repetides?" ("+j.repetides+" ja hi eren)":"")+(j.lot?" · lot "+j.lot:"");\nsetTimeout(()=>location.reload(),1200)};\n\ndocument.querySelectorAll("button[data-del]").forEach(b=>{b.onclick=async()=>{\nawait fetch("/botiga/"+T+"/"+encodeURIComponent(b.dataset.del),{method:"DELETE"});location.reload()}});\ndocument.querySelectorAll("button[data-dellot]").forEach(b=>{b.onclick=async()=>{\nawait fetch("/botiga/"+T+"/lot/"+encodeURIComponent(b.dataset.dellot),{method:"DELETE"});location.reload()}});\ndocument.querySelectorAll("button[data-retitula]").forEach(b=>{b.onclick=async()=>{\nb.textContent="Fent…";\nconst r=await fetch("/botiga/"+T+"/lot/"+encodeURIComponent(b.dataset.retitula)+"/retitula",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});\nb.textContent=r.ok?"Fet":"No";if(r.ok)setTimeout(()=>location.reload(),800)}});\ndocument.querySelectorAll("button.s").forEach(b=>{b.onclick=async()=>{\nconst sku=b.dataset.sku;\nconst t=document.querySelector(\'input.et[data-sku="\'+CSS.escape(sku)+\'"]\').value;\nconst p=document.querySelector(\'input.ep[data-sku="\'+CSS.escape(sku)+\'"]\').value;\nconst r=await fetch("/botiga/"+T+"/"+encodeURIComponent(sku),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({titol:t,preu:Number(p)})});\nif(r.ok){b.textContent="Fet";setTimeout(()=>{b.textContent="Desa"},1200)}else{b.textContent="No"}}});\n</script></html>\n'
 
 # ---- cobrament amb Stripe i entrega de l'original ----
@@ -132,6 +159,10 @@ PURCHASES_LOCK = threading.Lock()
 # ---- correu d'entrega (Resend) ----
 MAIL_KEY_FILE = os.environ.get("FOTOS_RESEND_KEY", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-resend.key"))
 MAIL_FROM = os.environ.get("FOTOS_MAIL_FROM", "Ruchy Foto <onboarding@resend.dev>")
+# ---- correu pel Gmail de Roger (contrasenya d'aplicació) ----
+GMAIL_KEY_FILE = os.environ.get("FOTOS_GMAIL_KEY", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-gmail.key"))
+GMAIL_ADDR = os.environ.get("FOTOS_GMAIL_ADDR", "garciaroger.ro@gmail.com")
+GMAIL_NAME = os.environ.get("FOTOS_GMAIL_NAME", "Ruchy Foto")
 ENTREGA_DAYS = 7
 ENTREGA_MAX = 5
 
@@ -239,6 +270,53 @@ def resend_enviar(to, subject, html, text=""):
         return False, msg
     except Exception as e:
         return False, str(e)
+
+
+def gmail_enviar(to, subject, html, text=""):
+    """Envia el correu pel Gmail de Roger amb la contrasenya d'aplicació."""
+    pw = read_secret_file(GMAIL_KEY_FILE).replace(" ", "").strip()
+    if not pw:
+        return False, "falta la contrasenya d'aplicació del Gmail"
+    if not to:
+        return False, "sense destinatari"
+    try:
+        msg = EmailMessage()
+        msg["From"] = "%s <%s>" % (GMAIL_NAME, GMAIL_ADDR)
+        msg["To"] = to
+        msg["Subject"] = subject
+        msg.set_content(text or re.sub(r"<[^>]+>", " ", html))
+        msg.add_alternative(html, subtype="html")
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=25) as sm:
+            sm.login(GMAIL_ADDR, pw)
+            sm.send_message(msg)
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+
+def correu_via():
+    if read_secret_file(GMAIL_KEY_FILE):
+        return "gmail"
+    if read_secret_file(MAIL_KEY_FILE):
+        return "resend"
+    return ""
+
+
+def enviar_correu(to, subject, html, text=""):
+    """Envia per Gmail si hi ha contrasenya d'aplicació; si no, per Resend."""
+    via = correu_via()
+    if via == "gmail":
+        ok, err = gmail_enviar(to, subject, html, text)
+        if ok:
+            return True, "", "gmail"
+        ok2, err2 = resend_enviar(to, subject, html, text)
+        if ok2:
+            return True, "", "resend"
+        return False, "gmail: %s · resend: %s" % (err, err2), via
+    if via == "resend":
+        ok, err = resend_enviar(to, subject, html, text)
+        return ok, err, "resend"
+    return False, "no hi ha cap via de correu configurada", ""
 
 
 def shop_load():
@@ -453,7 +531,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.11.2"
+SALA_SERVER_VERSION = "2.11.4"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -2546,7 +2624,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                              "compt": len(peces), "mostra": [p["vista"] for p in peces[:4]]})
         self._json(200, {"peces": out, "lots": lots_out,
                          "pagament": bool(read_secret_file(STRIPE_KEY_FILE)),
-                         "correu": bool(read_secret_file(MAIL_KEY_FILE))})
+                         "correu": bool(correu_via()), "correu_via": correu_via()})
 
     def _shop_item_file(self, it):
         base = safe_path(it.get("dir", ""))
@@ -2985,6 +3063,51 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 except OSError:
                     pass
 
+    def _prova_correu(self, data):
+        """Envia un correu de prova amb la clau de Resend desada."""
+        d = data or {}
+        a = str(d.get("a") or "").strip()
+        if "@" not in a:
+            self._json(400, {"error": "posa-hi una adreça"})
+            return
+        ok, err, via = enviar_correu(
+            a, "[prova] Correu d'entrega · Ruchy Foto",
+            "<div style=\"font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:16px\">"
+            "<p>Prova del correu d'entrega de la botiga de Ruchy Foto.</p>"
+            "<p style=\"color:#666;font-size:14px\">Si veus això, el correu funciona. Remitent: %s</p></div>" % html.escape(MAIL_FROM),
+            "Prova del correu d'entrega de la botiga de Ruchy Foto.")
+        log("correu: prova a %s %s (%s)%s" % (a, "enviada" if ok else "FALLIDA", via, (" (" + err + ")") if err else ""))
+        self._json(200, {"enviat": ok, "error": err, "via": via,
+                         "remitent": ("%s <%s>" % (GMAIL_NAME, GMAIL_ADDR)) if via == "gmail" else MAIL_FROM})
+
+    def _gmail_set(self, raw, data):
+        clau = ""
+        if isinstance(data, dict) and data.get("clau"):
+            clau = str(data["clau"])
+        elif raw:
+            clau = raw.decode("utf-8", "ignore")
+        clau = clau.replace(" ", "").replace("-", "").strip().strip('"').strip()
+        if not re.fullmatch(r"[a-zA-Z]{16}", clau):
+            self._json(400, {"error": "una contrasenya d'aplicació de Google són 16 lletres (es poden escriure amb espais)"})
+            return
+        try:
+            os.makedirs(os.path.dirname(GMAIL_KEY_FILE) or ".", exist_ok=True)
+            fd = os.open(GMAIL_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(clau.lower() + "\n")
+        except OSError as e:
+            self._json(500, {"error": "no he pogut desar la contrasenya", "detall": str(e)})
+            return
+        log("correu: contrasenya d'aplicació del Gmail desada")
+        self._json(200, {"ok": True, "correu": True, "correu_via": correu_via(),
+                         "adreca": GMAIL_ADDR})
+
+    def _gmail_form(self, tok):
+        doc = (GMAIL_HTML.replace("__TOK__", json.dumps(tok))
+               .replace("__ADRECA__", html.escape(GMAIL_ADDR))
+               .replace("__VIA__", correu_via() or "cap"))
+        self._gal_send(doc)
+
     def _resend_set(self, raw, data):
         clau = ""
         if isinstance(data, dict) and data.get("clau"):
@@ -3023,9 +3146,10 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 "<p style=\"color:#666;font-size:14px\">L'enllaç és personal, funciona fins al %s i admet fins a %d descàrregues. Si el perds, respon a aquest correu i te'n faig un altre.</p>"
                 "<p style=\"color:#666;font-size:14px\">Roger · Ruchy Foto · ruchyfoto@gmail.com</p></div>"
                 % (html.escape(titol), url, fins, ENTREGA_MAX))
-        ok, err = resend_enviar(email, "Les teves fotos · Ruchy Foto", cos_html,
+        ok, err, _via = enviar_correu(email, "Les teves fotos · Ruchy Foto", cos_html,
                                 "Gràcies per la compra. Descarrega les fotos aquí: %s (enllaç personal, fins al %s, màxim %d descàrregues)." % (url, fins, ENTREGA_MAX))
-        log("correu: entrega a %s %s%s" % (email, "enviada" if ok else "FALLIDA", (" (" + err + ")") if err else ""))
+        log("correu: entrega a %s %s (%s)%s" % (email, "enviada" if ok else "FALLIDA", _via,
+                                                (" (" + err + ")") if err else ""))
 
     def _compra_paga(self, sku):
         with SHOP_LOCK:
@@ -3164,6 +3288,13 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 self._entrega_zip(tok)
             else:
                 self._entrega_get(tok)
+            return
+        if _p.startswith("/gmail/"):
+            tok = _p.split("/", 3)[2].strip("/")
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            self._gmail_form(tok)
             return
         if _p.startswith("/clau/"):
             tok = _p.split("/", 3)[2].strip("/")
@@ -3393,6 +3524,38 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 self._json(400, {"error": "json no vàlid"})
                 return
             self._clau_set(data)
+            return
+        if _pp.startswith("/prova-correu/"):
+            tok = _pp.split("/", 3)[2].strip("/")
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(min(n, 8 * 1024)) if n > 0 else b"{}"
+            try:
+                data = json.loads(raw.decode() or "{}")
+            except Exception:
+                data = {}
+            self._prova_correu(data)
+            return
+        if _pp.startswith("/gmail/"):
+            tok = _pp.split("/", 3)[2].strip("/")
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(min(n, 8 * 1024)) if n > 0 else b""
+            try:
+                data = json.loads(raw.decode() or "{}")
+            except Exception:
+                data = {}
+            self._gmail_set(raw, data)
             return
         if _pp.startswith("/resend/"):
             tok = _pp.split("/", 3)[2].strip("/")
