@@ -120,7 +120,7 @@ ST.className="ok";ST.textContent="Fet. Pagament: "+(j.pagament?"activat":"encara
 document.getElementById("clau").value=""};
 </script></html>"""
 
-ADMIN_BOTIGA = '<!doctype html><html lang="ca"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>Botiga</title><style>\nbody{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}\nmain{max-width:860px;margin:0 auto;padding:32px 20px 60px}\nh1{font-size:24px;margin:0 0 6px}h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:#9aa0a6;margin:34px 0 10px}\np.intro{color:#9aa0a6;font-size:14px;margin:0 0 8px}\nlabel{display:block;font-size:13px;color:#9aa0a6;margin:10px 0 4px}\ninput,select{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:12px;border:1px solid #2a2e37;background:#14161b;color:#fff;font:inherit}\n.row{display:flex;gap:12px;flex-wrap:wrap}.row>div{flex:1 1 180px}\nbutton{margin-top:14px;padding:11px 18px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}\nbutton.g{background:transparent;color:#fff;border:1px solid #2a2e37;font-weight:500;margin:0}\nbutton.s{background:#1f6feb;color:#fff;border:0}\nul{list-style:none;padding:0;margin:0}li{border-top:1px solid #1d2027;padding:12px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}\n.u{flex:1 1 200px;color:#8ab4f8;text-decoration:none;word-break:break-all;font-size:14px}\n.m{color:#9aa0a6;font-size:13px}\nli input.et{flex:1 1 200px;width:auto;padding:7px 10px;font-size:14px}\nli input.ep{flex:0 0 90px;width:90px;padding:7px 10px;font-size:14px}\nli button{padding:7px 12px;font-size:14px;margin:0}\n#msg{color:#9aa0a6;font-size:14px;min-height:20px;margin-top:10px}\n.box{border:1px solid #1d2027;border-radius:16px;padding:18px;margin-top:14px;background:#0e1015}\n</style><main>\n<h1>Botiga</h1>\n<p class="intro">Importa una carpeta sencera de cop, o afegeix peces d\'una en una.</p>\n\n<h2>Importa una carpeta</h2>\n<div class="box">\n<label>Carpeta</label><select id="idir">__OPTS__</select>\n<div class="row">\n<div><label>Preu per foto (EUR)</label><input id="ipreu" type="number" min="1" step="1" placeholder="15"></div>\n<div><label>Preu del lot sencer (EUR, opcional)</label><input id="ilot" type="number" min="1" step="1" placeholder="90"></div>\n</div>\n<div class="row">\n<div><label>Títol del lot (opcional)</label><input id="ititol" placeholder="Futsal, final de copa"></div>\n<div><label>Nota (opcional)</label><input id="inota" placeholder="Lliurament en 24 h"></div>\n</div>\n<button id="importa">Importa totes les fotos de la carpeta</button>\n<div id="imsg" class="m"></div>\n</div>\n\n<h2>Afegeix una peça</h2>\n<label>Títol de la peça</label><input id="titol" placeholder="Futsal, final de copa">\n<label>Carpeta</label><select id="dir">__OPTS__</select>\n<label>Fitxer</label><select id="fitxer"><option value="">(tria una carpeta)</option></select>\n<label>Preu (euros)</label><input id="preu" type="number" min="1" step="1" placeholder="25">\n<label>Nota (opcional)</label><input id="nota" placeholder="Original 6000x4000, lliurament en 24 h">\n<button id="fer">Afegeix a la botiga</button><div id="msg"></div>\n\n<h2>Lots</h2><ul id="llista-lots">__LOTS__</ul>\n\n<h2>Peces</h2><ul id="llista">__PECES__</ul>\n</main><script>\nconst T=__TOK__;\nconst M=document.getElementById("msg"), IM=document.getElementById("imsg");\nconst dirs=document.getElementById("dir"),fit=document.getElementById("fitxer");\nconst idir=document.getElementById("idir");\nasync function carrega(){fit.innerHTML="<option>Cargant…</option>";\nconst r=await fetch("/baixa/"+T+"?dir="+encodeURIComponent(dirs.value));\nif(!r.ok){fit.innerHTML="<option>No puc llegir la carpeta</option>";return}\nconst j=await r.json();fit.innerHTML="";\n(j.files||[]).forEach(f=>{const o=document.createElement("option");o.value=f.name;o.textContent=f.name;fit.appendChild(o)})}\ndirs.onchange=carrega;if(dirs.value)carrega();\nif(idir&&dirs.value)idir.value=dirs.value;\n\ndocument.getElementById("fer").onclick=async()=>{M.textContent="Desant…";\nconst b={titol:document.getElementById("titol").value,dir:dirs.value,fitxer:fit.value,\npreu:Number(document.getElementById("preu").value),nota:document.getElementById("nota").value};\nconst r=await fetch("/botiga/"+T,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});\nconst j=await r.json();if(!r.ok){M.textContent=j.error||"No s\'ha pogut desar";return}\nM.textContent="Afegida.";setTimeout(()=>location.reload(),900)};\n\ndocument.getElementById("importa").onclick=async()=>{\nconst b={dir:idir.value,preu:Number(document.getElementById("ipreu").value),\npreu_lot:Number(document.getElementById("ilot").value||0),\ntitol_lot:document.getElementById("ititol").value,\nnota:document.getElementById("inota").value};\nif(!(b.preu>0)){IM.textContent="Posa-hi un preu per foto.";return}\nIM.textContent="Important… pot trigar una mica.";\nconst r=await fetch("/botiga/"+T+"/importa",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});\nconst j=await r.json();if(!r.ok){IM.textContent=j.error||"No s\'ha pogut importar";return}\nIM.textContent="Fet: "+j.creades+" fotos afegides"+(j.repetides?" ("+j.repetides+" ja hi eren)":"")+(j.lot?" · lot "+j.lot:"");\nsetTimeout(()=>location.reload(),1200)};\n\ndocument.querySelectorAll("button[data-del]").forEach(b=>{b.onclick=async()=>{\nawait fetch("/botiga/"+T+"/"+encodeURIComponent(b.dataset.del),{method:"DELETE"});location.reload()}});\ndocument.querySelectorAll("button[data-dellot]").forEach(b=>{b.onclick=async()=>{\nawait fetch("/botiga/"+T+"/lot/"+encodeURIComponent(b.dataset.dellot),{method:"DELETE"});location.reload()}});\ndocument.querySelectorAll("button.s").forEach(b=>{b.onclick=async()=>{\nconst sku=b.dataset.sku;\nconst t=document.querySelector(\'input.et[data-sku="\'+CSS.escape(sku)+\'"]\').value;\nconst p=document.querySelector(\'input.ep[data-sku="\'+CSS.escape(sku)+\'"]\').value;\nconst r=await fetch("/botiga/"+T+"/"+encodeURIComponent(sku),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({titol:t,preu:Number(p)})});\nif(r.ok){b.textContent="Fet";setTimeout(()=>{b.textContent="Desa"},1200)}else{b.textContent="No"}}});\n</script></html>\n'
+ADMIN_BOTIGA = '<!doctype html><html lang="ca"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>Botiga</title><style>\nbody{margin:0;background:#0b0c10;color:#f2f3f5;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}\nmain{max-width:860px;margin:0 auto;padding:32px 20px 60px}\nh1{font-size:24px;margin:0 0 6px}h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:#9aa0a6;margin:34px 0 10px}\np.intro{color:#9aa0a6;font-size:14px;margin:0 0 8px}\nlabel{display:block;font-size:13px;color:#9aa0a6;margin:10px 0 4px}\ninput,select{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:12px;border:1px solid #2a2e37;background:#14161b;color:#fff;font:inherit}\n.row{display:flex;gap:12px;flex-wrap:wrap}.row>div{flex:1 1 180px}\nbutton{margin-top:14px;padding:11px 18px;border-radius:12px;border:0;background:#fff;color:#0a0a0a;font-weight:600;font:inherit;cursor:pointer}\nbutton.g{background:transparent;color:#fff;border:1px solid #2a2e37;font-weight:500;margin:0}\nbutton.s{background:#1f6feb;color:#fff;border:0}\nul{list-style:none;padding:0;margin:0}li{border-top:1px solid #1d2027;padding:12px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}\n.u{flex:1 1 200px;color:#8ab4f8;text-decoration:none;word-break:break-all;font-size:14px}\n.m{color:#9aa0a6;font-size:13px}\nli input.et{flex:1 1 200px;width:auto;padding:7px 10px;font-size:14px}\nli input.ep{flex:0 0 90px;width:90px;padding:7px 10px;font-size:14px}\nli button{padding:7px 12px;font-size:14px;margin:0}\n#msg{color:#9aa0a6;font-size:14px;min-height:20px;margin-top:10px}\n.box{border:1px solid #1d2027;border-radius:16px;padding:18px;margin-top:14px;background:#0e1015}\n</style><main>\n<h1>Botiga</h1>\n<p class="intro">Importa una carpeta sencera de cop, o afegeix peces d\'una en una.</p>\n\n<h2>Importa una carpeta</h2>\n<div class="box">\n<label>Carpeta</label><select id="idir">__OPTS__</select>\n<div class="row">\n<div><label>Preu per foto (EUR)</label><input id="ipreu" type="number" min="1" step="1" placeholder="15"></div>\n<div><label>Preu del lot sencer (EUR, opcional)</label><input id="ilot" type="number" min="1" step="1" placeholder="90"></div>\n</div>\n<div class="row">\n<div><label>Títol del lot (opcional)</label><input id="ititol" placeholder="Futsal, final de copa"></div>\n<div><label>Nota (opcional)</label><input id="inota" placeholder="Lliurament en 24 h"></div>\n</div>\n<button id="importa">Importa totes les fotos de la carpeta</button>\n<div id="imsg" class="m"></div>\n</div>\n\n<h2>Afegeix una peça</h2>\n<label>Títol de la peça</label><input id="titol" placeholder="Futsal, final de copa">\n<label>Carpeta</label><select id="dir">__OPTS__</select>\n<label>Fitxer</label><select id="fitxer"><option value="">(tria una carpeta)</option></select>\n<label>Preu (euros)</label><input id="preu" type="number" min="1" step="1" placeholder="25">\n<label>Nota (opcional)</label><input id="nota" placeholder="Original 6000x4000, lliurament en 24 h">\n<button id="fer">Afegeix a la botiga</button><div id="msg"></div>\n\n<h2>Lots</h2><ul id="llista-lots">__LOTS__</ul>\n\n<h2>Peces</h2><ul id="llista">__PECES__</ul>\n</main><script>\nconst T=__TOK__;\nconst M=document.getElementById("msg"), IM=document.getElementById("imsg");\nconst dirs=document.getElementById("dir"),fit=document.getElementById("fitxer");\nconst idir=document.getElementById("idir");\nasync function carrega(){fit.innerHTML="<option>Cargant…</option>";\nconst r=await fetch("/baixa/"+T+"?dir="+encodeURIComponent(dirs.value));\nif(!r.ok){fit.innerHTML="<option>No puc llegir la carpeta</option>";return}\nconst j=await r.json();fit.innerHTML="";\n(j.files||[]).forEach(f=>{const o=document.createElement("option");o.value=f.name;o.textContent=f.name;fit.appendChild(o)})}\ndirs.onchange=carrega;if(dirs.value)carrega();\nif(idir&&dirs.value)idir.value=dirs.value;\n\ndocument.getElementById("fer").onclick=async()=>{M.textContent="Desant…";\nconst b={titol:document.getElementById("titol").value,dir:dirs.value,fitxer:fit.value,\npreu:Number(document.getElementById("preu").value),nota:document.getElementById("nota").value};\nconst r=await fetch("/botiga/"+T,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});\nconst j=await r.json();if(!r.ok){M.textContent=j.error||"No s\'ha pogut desar";return}\nM.textContent="Afegida.";setTimeout(()=>location.reload(),900)};\n\ndocument.getElementById("importa").onclick=async()=>{\nconst b={dir:idir.value,preu:Number(document.getElementById("ipreu").value),\npreu_lot:Number(document.getElementById("ilot").value||0),\ntitol_lot:document.getElementById("ititol").value,\nnota:document.getElementById("inota").value};\nif(!(b.preu>0)){IM.textContent="Posa-hi un preu per foto.";return}\nIM.textContent="Important… pot trigar una mica.";\nconst r=await fetch("/botiga/"+T+"/importa",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});\nconst j=await r.json();if(!r.ok){IM.textContent=j.error||"No s\'ha pogut importar";return}\nIM.textContent="Fet: "+j.creades+" fotos afegides"+(j.repetides?" ("+j.repetides+" ja hi eren)":"")+(j.lot?" · lot "+j.lot:"");\nsetTimeout(()=>location.reload(),1200)};\n\ndocument.querySelectorAll("button[data-del]").forEach(b=>{b.onclick=async()=>{\nawait fetch("/botiga/"+T+"/"+encodeURIComponent(b.dataset.del),{method:"DELETE"});location.reload()}});\ndocument.querySelectorAll("button[data-dellot]").forEach(b=>{b.onclick=async()=>{\nawait fetch("/botiga/"+T+"/lot/"+encodeURIComponent(b.dataset.dellot),{method:"DELETE"});location.reload()}});\ndocument.querySelectorAll("button[data-retitula]").forEach(b=>{b.onclick=async()=>{\nb.textContent="Fent…";\nconst r=await fetch("/botiga/"+T+"/lot/"+encodeURIComponent(b.dataset.retitula)+"/retitula",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});\nb.textContent=r.ok?"Fet":"No";if(r.ok)setTimeout(()=>location.reload(),800)}});\ndocument.querySelectorAll("button.s").forEach(b=>{b.onclick=async()=>{\nconst sku=b.dataset.sku;\nconst t=document.querySelector(\'input.et[data-sku="\'+CSS.escape(sku)+\'"]\').value;\nconst p=document.querySelector(\'input.ep[data-sku="\'+CSS.escape(sku)+\'"]\').value;\nconst r=await fetch("/botiga/"+T+"/"+encodeURIComponent(sku),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({titol:t,preu:Number(p)})});\nif(r.ok){b.textContent="Fet";setTimeout(()=>{b.textContent="Desa"},1200)}else{b.textContent="No"}}});\n</script></html>\n'
 
 # ---- cobrament amb Stripe i entrega de l'original ----
 STRIPE_KEY_FILE = os.environ.get("FOTOS_STRIPE_KEY", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-stripe.key"))
@@ -423,7 +423,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.11.0"
+SALA_SERVER_VERSION = "2.11.1"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -2586,9 +2586,10 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         for lid, lt in lots:
             n = sum(1 for v in SHOP.values() if v.get("lot") == lid)
             lrows.append('<li><span class="u">%s</span><span class="m">%s · %d fotos · lot %.2f EUR</span>'
+                         '<button class="g" data-retitula="%s">Posa títols numerats</button>'
                          '<button class="g" data-dellot="%s">Treu el lot</button></li>'
                          % (html.escape(lt.get("titol") or lid), html.escape(lt.get("carpeta") or ""),
-                            n, (lt.get("preu") or 0) / 100.0, html.escape(lid)))
+                            n, (lt.get("preu") or 0) / 100.0, html.escape(lid), html.escape(lid)))
         doc = (ADMIN_BOTIGA
                .replace("__TOK__", json.dumps(tok))
                .replace("__OPTS__", opts)
@@ -2669,8 +2670,15 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             out = dict(it)
         self._json(200, {"ok": True, "peca": out})
 
-    def _titol_de_fitxer(self, nom, prefix=""):
+    def _titol_de_fitxer(self, nom, prefix="", index=0):
+        """Títol llegible a partir del nom; si el nom és un UUID o un hash, numera."""
         base = os.path.splitext(str(nom))[0]
+        opac = bool(re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", base)
+                    or re.fullmatch(r"[0-9a-fA-F]{16,}", base)
+                    or re.fullmatch(r"[0-9a-fA-F-]{24,}", base))
+        if opac:
+            et = (prefix or "Foto").strip()
+            return ("%s %d" % (et, index))[:120] if index else et[:120]
         base = re.sub(r"[_\-]+", " ", base).strip()
         base = re.sub(r"\s+", " ", base)
         if not base:
@@ -2679,6 +2687,22 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             base = "Foto " + base
         base = base[:1].upper() + base[1:]
         return base[:120]
+
+    def _lot_retitula(self, lid, data):
+        """Posa títols numerats a totes les peces del lot (prefix + 1, 2, 3…)."""
+        d = data or {}
+        with SHOP_LOCK:
+            lt = dict(LOTS.get(lid) or {})
+            if not lt:
+                self._json(404, {"error": "aquest lot no existeix"})
+                return
+            prefix = str(d.get("prefix") or lt.get("titol") or lid).strip()[:100]
+            peces = sorted(((k, v) for k, v in SHOP.items() if v.get("lot") == lid),
+                           key=lambda kv: kv[1].get("created", 0))
+            for i, (k, v) in enumerate(peces, 1):
+                v["titol"] = ("%s %d" % (prefix, i))[:120]
+            shop_save()
+        self._json(200, {"ok": True, "canviades": len(peces), "prefix": prefix})
 
     def _lot_delete(self, lid):
         with SHOP_LOCK:
@@ -2741,11 +2765,13 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                     i += 1
                 LOTS[lotid] = {"titol": titol_lot, "carpeta": rel, "preu": preu_lot,
                                "moneda": "EUR", "nota": nota, "created": int(now)}
+            _idx = sum(1 for v in SHOP.values() if v.get("lot") == lotid) if lotid else 0
             for n in noms:
                 if n in ja:
                     repetides += 1
                     continue
-                titol = self._titol_de_fitxer(n, titol_lot)
+                _idx += 1
+                titol = self._titol_de_fitxer(n, titol_lot, _idx)
                 sku = re.sub(r"[^a-z0-9]+", "-", (titol_lot + "-" + titol).lower())[:48].strip("-") or "peca"
                 b = sku
                 i = 2
@@ -3315,7 +3341,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         if _pp.startswith("/botiga/"):
             _parts = _pp.split("/", 4)
             tok = _parts[2].strip("/") if len(_parts) > 2 else ""
-            _rest = _parts[3].strip("/") if len(_parts) > 3 else ""
+            _rest = "/".join(_parts[3:]).strip("/") if len(_parts) > 3 else ""
             if not self._main_token_ok(tok):
                 self._json(403, {"error": "cal el token principal"})
                 return
@@ -3331,6 +3357,9 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 return
             if _rest == "importa":
                 self._shop_importa(data)
+                return
+            if _rest.startswith("lot/") and _rest.endswith("/retitula"):
+                self._lot_retitula(urllib.parse.unquote(_rest[4:-9].strip("/")), data)
                 return
             if _rest:
                 self._shop_edit(urllib.parse.unquote(_rest), data)
