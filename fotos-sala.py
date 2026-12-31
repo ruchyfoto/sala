@@ -531,7 +531,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.11.9"
+SALA_SERVER_VERSION = "2.11.10"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -3078,6 +3078,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             ("rootls", ["ls", "-la", ROOT]),
             ("symlinks", ["find", ROOT, "-maxdepth", "2", "-type", "l"]),
             ("dotted", ["find", ROOT, "-maxdepth", "2", "-name", "._*"]),
+            ("dscl_user", ["dscl", ".", "-read", "/Users/" + os.path.basename(os.path.expanduser("~"))]),
             ("shares", ["sharing", "-l"]),
             ("sharepoints", ["dscl", ".", "-list", "/SharePoints"]),
             ("smbprefs", ["defaults", "read", "/Library/Preferences/SystemConfiguration/com.apple.smb.server"]),
