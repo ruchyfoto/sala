@@ -531,7 +531,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.11.5"
+SALA_SERVER_VERSION = "2.11.6"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -3064,6 +3064,28 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 except OSError:
                     pass
 
+    def _diag(self):
+        """Diagnòstic de lectura per a problemes de xarxa/SMB (només lectura)."""
+        cmds = [
+            ("shares", ["sharing", "-l"]),
+            ("sharepoints", ["dscl", ".", "-list", "/SharePoints"]),
+            ("smbprefs", ["defaults", "read", "/Library/Preferences/SystemConfiguration/com.apple.smb.server"]),
+            ("smbstat", ["smbutil", "statshares", "-a"]),
+            ("launchd_smb", ["launchctl", "list"]),
+        ]
+        out = {}
+        for nom, cmd in cmds:
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=12, text=True)
+                txt = (r.stdout or "") + ((" [err] " + r.stderr) if r.stderr else "")
+                if nom == "launchd_smb":
+                    txt = "\n".join(l for l in txt.splitlines() if "smb" in l.lower() or "afp" in l.lower())
+                out[nom] = {"codi": r.returncode, "sortida": txt.strip()[:4000]}
+            except Exception as e:
+                out[nom] = {"codi": -1, "sortida": str(e)[:200]}
+        out["escolta"] = net_info()
+        self._json(200, out)
+
     def _prova_correu(self, data):
         """Envia un correu de prova amb la clau de Resend desada."""
         d = data or {}
@@ -3289,6 +3311,13 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 self._entrega_zip(tok)
             else:
                 self._entrega_get(tok)
+            return
+        if _p.startswith("/diag/"):
+            tok = _p.split("/", 3)[2].strip("/")
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            self._diag()
             return
         if _p.startswith("/gmail/"):
             tok = _p.split("/", 3)[2].strip("/")
