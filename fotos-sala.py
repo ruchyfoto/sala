@@ -129,6 +129,9 @@ SHOP_SITE = os.environ.get("FOTOS_BOTIGA_WEB", "https://ruchyfoto.github.io")
 PURCHASES_FILE = os.environ.get("FOTOS_COMPRES", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-compres.json"))
 PURCHASES = {}
 PURCHASES_LOCK = threading.Lock()
+# ---- correu d'entrega (Resend) ----
+MAIL_KEY_FILE = os.environ.get("FOTOS_RESEND_KEY", os.path.join(os.path.dirname(TOKEN_FILE), "fotos-sala-resend.key"))
+MAIL_FROM = os.environ.get("FOTOS_MAIL_FROM", "Ruchy Foto <onboarding@resend.dev>")
 ENTREGA_DAYS = 7
 ENTREGA_MAX = 5
 
@@ -209,6 +212,33 @@ def stripe_sig_ok(payload, header):
     signed = ("%d." % t).encode() + payload
     want = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
     return any(hmac.compare_digest(want, v) for v in (parts.get("v1") or []))
+
+
+def resend_enviar(to, subject, html, text=""):
+    """Envia un correu amb Resend. Torna (ok, error)."""
+    key = read_secret_file(MAIL_KEY_FILE)
+    if not key:
+        return False, "falta la clau de Resend al servidor"
+    if not to:
+        return False, "sense destinatari"
+    cos = {"from": MAIL_FROM, "to": [to], "subject": subject, "html": html}
+    if text:
+        cos["text"] = text
+    body = json.dumps(cos).encode()
+    req = urllib.request.Request("https://api.resend.com/emails", data=body,
+                                 headers={"Authorization": "Bearer " + key,
+                                          "Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return True, ""
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read().decode()).get("message") or ("HTTP %s" % e.code)
+        except Exception:
+            msg = "HTTP %s" % e.code
+        return False, msg
+    except Exception as e:
+        return False, str(e)
 
 
 def shop_load():
@@ -423,7 +453,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.11.1"
+SALA_SERVER_VERSION = "2.11.2"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -2515,7 +2545,8 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                              "carpeta": lt.get("carpeta", ""), "nota": lt.get("nota", ""),
                              "compt": len(peces), "mostra": [p["vista"] for p in peces[:4]]})
         self._json(200, {"peces": out, "lots": lots_out,
-                         "pagament": bool(read_secret_file(STRIPE_KEY_FILE))})
+                         "pagament": bool(read_secret_file(STRIPE_KEY_FILE)),
+                         "correu": bool(read_secret_file(MAIL_KEY_FILE))})
 
     def _shop_item_file(self, it):
         base = safe_path(it.get("dir", ""))
@@ -2954,6 +2985,48 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 except OSError:
                     pass
 
+    def _resend_set(self, raw, data):
+        clau = ""
+        if isinstance(data, dict) and data.get("clau"):
+            clau = str(data["clau"]).strip()
+        elif raw:
+            clau = raw.decode("utf-8", "ignore").strip().strip('"').strip()
+        if not clau.startswith("re_"):
+            self._json(400, {"error": "això no sembla una clau de Resend (ha de començar per re_)"})
+            return
+        try:
+            os.makedirs(os.path.dirname(MAIL_KEY_FILE) or ".", exist_ok=True)
+            fd = os.open(MAIL_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(clau + "\n")
+        except OSError as e:
+            self._json(500, {"error": "no he pogut desar la clau", "detall": str(e)})
+            return
+        log("correu: clau de Resend desada")
+        self._json(200, {"ok": True, "correu": True, "remitent": MAIL_FROM})
+
+    def _enviar_entrega(self, email, tok, sku="", lot=""):
+        """Envia al comprador el correu amb l'enllaç de descàrrega."""
+        if not email:
+            return
+        with SHOP_LOCK:
+            lt = dict(LOTS.get(lot) or {}) if lot else {}
+            it = dict(SHOP.get(sku) or {}) if sku else {}
+        titol = (lt.get("titol") if lot else it.get("titol")) or "les teves fotos"
+        url = self._entrega_url(tok)
+        fins = time.strftime("%d/%m/%Y", time.localtime(time.time() + ENTREGA_DAYS * 86400))
+        cos_html = ("<div style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:16px;line-height:1.6;color:#111\">"
+                "<p style=\"font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#888;margin:0 0 10px\">Ruchy Foto</p>"
+                "<h1 style=\"font-size:22px;margin:0 0 14px\">Gràcies per la compra</h1>"
+                "<p>Ja tens <b>%s</b>. El teu enllaç de descàrrega és aquí:</p>"
+                "<p style=\"margin:22px 0\"><a href=\"%s\" style=\"background:#111;color:#fff;padding:14px 22px;border-radius:10px;text-decoration:none;font-weight:600\">Descarrega les fotos</a></p>"
+                "<p style=\"color:#666;font-size:14px\">L'enllaç és personal, funciona fins al %s i admet fins a %d descàrregues. Si el perds, respon a aquest correu i te'n faig un altre.</p>"
+                "<p style=\"color:#666;font-size:14px\">Roger · Ruchy Foto · ruchyfoto@gmail.com</p></div>"
+                % (html.escape(titol), url, fins, ENTREGA_MAX))
+        ok, err = resend_enviar(email, "Les teves fotos · Ruchy Foto", cos_html,
+                                "Gràcies per la compra. Descarrega les fotos aquí: %s (enllaç personal, fins al %s, màxim %d descàrregues)." % (url, fins, ENTREGA_MAX))
+        log("correu: entrega a %s %s%s" % (email, "enviada" if ok else "FALLIDA", (" (" + err + ")") if err else ""))
+
     def _compra_paga(self, sku):
         with SHOP_LOCK:
             it = dict(SHOP.get(sku) or {})
@@ -3029,8 +3102,9 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 with PURCHASES_LOCK:
                     ja = any(v.get("sessio") == sid for v in PURCHASES.values())
                 if (sku or lot) and not ja:
-                    self._entrega_new(sku, email, sid, lot=lot)
+                    _tok = self._entrega_new(sku, email, sid, lot=lot)
                     log("compra: pagada %s (%s)" % (sku or ("lot " + lot), email))
+                    self._enviar_entrega(email, _tok, sku=sku, lot=lot)
         self._json(200, {"ok": True})
 
     def _compra_entrega(self, sid):
@@ -3051,6 +3125,7 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
         lot = meta.get("lot") or ""
         email = ((data.get("customer_details") or {}).get("email") or "")
         tok = self._entrega_new(sku, email, sid, lot=lot)
+        self._enviar_entrega(email, tok, sku=sku, lot=lot)
         self._json(200, {"url": self._entrega_url(tok), "sku": sku or lot})
 
     def do_GET(self):
@@ -3318,6 +3393,22 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 self._json(400, {"error": "json no vàlid"})
                 return
             self._clau_set(data)
+            return
+        if _pp.startswith("/resend/"):
+            tok = _pp.split("/", 3)[2].strip("/")
+            if not self._main_token_ok(tok):
+                self._json(403, {"error": "cal el token principal"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(min(n, 16 * 1024)) if n > 0 else b""
+            try:
+                data = json.loads(raw.decode() or "{}")
+            except Exception:
+                data = {}
+            self._resend_set(raw, data)
             return
         if _pp.startswith("/compra/"):
             rest = _pp[len("/compra/"):].strip("/")
