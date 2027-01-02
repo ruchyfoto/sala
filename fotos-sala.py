@@ -61,6 +61,9 @@ DL_DIRS = {"per-editar": DEST_VIDEO, "videos": DEST_VIDEO, "video": DEST_VIDEO,
            "fotos-per-revisar": DEST_REVIEW, "revisar": DEST_REVIEW}
 
 IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp", ".heic")
+VID_EXT = (".mov", ".mp4", ".m4v", ".avi", ".mkv", ".webm", ".mts", ".m2ts",
+           ".3gp", ".mpg", ".mpeg", ".insv", ".lrv")
+RAW_EXT = (".arw", ".cr2", ".cr3", ".nef", ".dng", ".raf", ".orf", ".rw2")
 
 # ---- aparellament per QR (connectar Spotify des del mòbil) ----
 # El mòbil fa el PKCE i envia els tokens aquí; la tauleta els recull una sola
@@ -531,7 +534,7 @@ CHUNK = 1024 * 1024
 CHUNK_UP = 4 * 1024 * 1024            # mida de tros que fa servir la pàgina
 PART_DIR_NAME = ".pujades"            # temporals de les pujades a trossos
 
-SALA_SERVER_VERSION = "2.11.11"
+SALA_SERVER_VERSION = "2.11.12"
 
 # Carpetes on es pot pujar, amb el nom que surt al desplegable de la pàgina.
 # Es llisten totes i cada pujada comprova que la triada hi és: així cap camí
@@ -1550,6 +1553,88 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
                 except OSError:
                     pass
         self._json(200, {"dir": rel, "count": len(files), "files": files, "dirs": dirs})
+
+    def _fitxers_tot(self):
+        """Llista TOTS els fitxers d'una carpeta, no només les fotos.
+
+        /fitxers?dir=CARPETA               un sol nivell
+        /fitxers?dir=CARPETA&recursiu=1    tota la branca (fins a 6 nivells)
+
+        Serveix per trobar els vídeos i la resta de material: /list només
+        ensenya imatges, i els .MOV del dron no hi surten mai.
+        """
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        rel = (q.get("dir") or [""])[0]
+        recursiu = (q.get("recursiu") or ["0"])[0].lower() in ("1", "si", "sí", "true")
+        d = safe_path(rel)
+        if d is None:
+            self.send_error(403)
+            return
+        if not os.path.isdir(d):
+            self.send_error(404, "no such folder")
+            return
+        files, dirs = [], []
+        MAX = 5000
+
+        def tipus_de(n):
+            low = n.lower()
+            if low.endswith(VID_EXT):
+                return "video"
+            if low.endswith(IMG_EXT):
+                return "foto"
+            if low.endswith(RAW_EXT):
+                return "raw"
+            return "altre"
+
+        def afegeix(fp):
+            if len(files) >= MAX:
+                return
+            n = os.path.basename(fp)
+            try:
+                r = os.path.relpath(fp, ROOT).replace(os.sep, "/")
+                files.append({"name": n, "path": r, "tipus": tipus_de(n),
+                              "url": "/f/" + urllib.parse.quote(r),
+                              "size": os.path.getsize(fp),
+                              "mtime": int(os.path.getmtime(fp))})
+            except OSError:
+                pass
+
+        def camina(carpeta, nivell):
+            try:
+                noms = sorted(os.listdir(carpeta), key=str.lower)
+            except OSError:
+                return
+            for n in noms:
+                if n.startswith("."):
+                    continue
+                fp = os.path.join(carpeta, n)
+                if os.path.isdir(fp):
+                    dirs.append(os.path.relpath(fp, ROOT).replace(os.sep, "/"))
+                    if nivell < 6:
+                        camina(fp, nivell + 1)
+                else:
+                    afegeix(fp)
+
+        if recursiu:
+            camina(d, 1)
+        else:
+            try:
+                noms = sorted(os.listdir(d), key=str.lower)
+            except OSError:
+                self.send_error(500, "no puc llegir la carpeta")
+                return
+            for n in noms:
+                if n.startswith("."):
+                    continue
+                fp = os.path.join(d, n)
+                if os.path.isdir(fp):
+                    dirs.append(os.path.relpath(fp, ROOT).replace(os.sep, "/"))
+                else:
+                    afegeix(fp)
+        files.sort(key=lambda f: (f["tipus"] != "video", -f["mtime"]))
+        self._json(200, {"dir": rel, "recursiu": recursiu, "count": len(files),
+                         "videos": sum(1 for f in files if f["tipus"] == "video"),
+                         "files": files, "dirs": dirs})
 
     def _fotos_file(self, rel):
         fp = safe_path(urllib.parse.unquote(rel))
@@ -3446,6 +3531,9 @@ class UploadHandler(http.server.BaseHTTPRequestHandler):
             return
         if _p.rstrip("/") == "/list":
             self._fotos_list()
+            return
+        if _p.rstrip("/") == "/fitxers":
+            self._fitxers_tot()
             return
         if _p.startswith("/f/"):
             self._fotos_file(_p[3:])
